@@ -538,11 +538,11 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
           <button
             type="button"
             onClick={() => setShowHelpGuide(true)}
-            className="flex items-center space-x-1.5 px-3.5 py-1.5 rounded-xl border border-amber-300 bg-gradient-to-r from-amber-50 to-orange-50 hover:from-amber-100 hover:to-orange-100 text-amber-900 text-xs font-black transition shadow-xs cursor-pointer shrink-0"
-            title="Step-by-step visual SOP guide on how to close open deviation points"
+            className="flex items-center space-x-1.5 px-3 py-1.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-black transition shadow-xs cursor-pointer shrink-0"
+            title="How to close open points guide"
           >
             <HelpCircle className="w-3.5 h-3.5 text-amber-600" />
-            <span>Closure Guide (SOP)</span>
+            <span>How to Close Points</span>
           </button>
 
           {isAdmin && (
@@ -594,40 +594,6 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
           <span>{digestSuccessMsg}</span>
         </div>
       )}
-
-      {/* ── ENGINEERING SOP QUICK GUIDE BANNER ─────────────────────────────────── */}
-      <div className="bg-gradient-to-r from-indigo-950 via-slate-900 to-indigo-900 text-white rounded-3xl p-4 sm:p-5 shadow-lg border border-indigo-700/50 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-start sm:items-center space-x-3.5">
-          <div className="w-10 h-10 rounded-2xl bg-amber-400/20 border border-amber-400/30 flex items-center justify-center text-amber-300 shrink-0 shadow-inner">
-            <BookOpen className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="flex items-center space-x-2">
-              <span className="text-[10px] font-black uppercase tracking-wider text-amber-300 bg-amber-400/10 px-2 py-0.5 rounded-md border border-amber-400/20">
-                Engineering SOP Guide
-              </span>
-              <span className="text-xs text-indigo-200 hidden md:inline">
-                RCA &bull; Corrective Action &bull; CAPA &bull; After Photos &bull; Closure Protocol
-              </span>
-            </div>
-            <h3 className="text-sm sm:text-base font-extrabold text-white mt-0.5">
-              How to Close Open Deviation Points — Step-by-Step Guide
-            </h3>
-            <p className="text-xs text-indigo-200 font-medium">
-              Click to view screenshots, plant examples, and instructions on resolving open deviations and submitting proof.
-            </p>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => setShowHelpGuide(true)}
-          className="px-4 py-2.5 bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-slate-950 rounded-xl text-xs font-black transition shadow-md shadow-amber-500/20 flex items-center space-x-1.5 self-start sm:self-center shrink-0 cursor-pointer"
-        >
-          <HelpCircle className="w-4 h-4 text-slate-950" />
-          <span>View SOP Guide &amp; Screenshots →</span>
-        </button>
-      </div>
 
       {/* ── SUB-TABS & KPI STATUS BAR ────────────────────────────────────────── */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
