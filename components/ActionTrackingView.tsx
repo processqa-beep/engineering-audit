@@ -595,34 +595,29 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
         </div>
       )}
 
-      {/* ── ENGINEERING SOP QUICK GUIDE BANNER (COMPACT) ───────────────────────── */}
-      <div className="bg-gradient-to-r from-indigo-950 via-slate-900 to-indigo-900 text-white rounded-2xl p-3 sm:p-4 shadow-md border border-indigo-700/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center space-x-3">
-          <div className="w-8 h-8 rounded-xl bg-amber-400/20 border border-amber-400/30 flex items-center justify-center text-amber-300 shrink-0 shadow-inner">
-            <BookOpen className="w-4 h-4" />
+      {/* ── ENGINEERING SOP QUICK GUIDE BANNER (SLIM 70% HEIGHT) ───────────────── */}
+      <div className="bg-gradient-to-r from-indigo-950 via-slate-900 to-indigo-900 text-white rounded-xl py-2 px-3.5 shadow-sm border border-indigo-700/40 flex items-center justify-between gap-2.5">
+        <div className="flex items-center space-x-2.5 min-w-0">
+          <div className="w-6 h-6 rounded-lg bg-amber-400/20 border border-amber-400/30 flex items-center justify-center text-amber-300 shrink-0">
+            <BookOpen className="w-3.5 h-3.5" />
           </div>
-          <div>
-            <div className="flex items-center space-x-2">
-              <span className="text-[9px] font-black uppercase tracking-wider text-amber-300 bg-amber-400/10 px-1.5 py-0.5 rounded border border-amber-400/20">
-                Engineering SOP Guide
-              </span>
-              <span className="text-[11px] text-indigo-200 font-bold hidden md:inline">
-                RCA &bull; CAPA &bull; Before/After Photos &bull; Closure Protocol
-              </span>
-            </div>
-            <h3 className="text-xs sm:text-sm font-extrabold text-white mt-0.5">
-              How to Close Open Deviation Points — Step-by-Step Guide
-            </h3>
+          <div className="flex items-center space-x-2 truncate">
+            <span className="text-[9px] font-black uppercase tracking-wider text-amber-300 bg-amber-400/15 px-1.5 py-0.5 rounded border border-amber-400/25 shrink-0">
+              SOP Guide
+            </span>
+            <span className="text-xs font-extrabold text-white truncate">
+              How to Close Open Deviation Points (RCA &bull; CAPA &bull; After Photos)
+            </span>
           </div>
         </div>
 
         <button
           type="button"
           onClick={() => setShowHelpGuide(true)}
-          className="px-3.5 py-1.5 bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-slate-950 rounded-xl text-xs font-black transition shadow-md shadow-amber-500/20 flex items-center space-x-1.5 self-start sm:self-center shrink-0 cursor-pointer"
+          className="px-3 py-1 bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-slate-950 rounded-lg text-xs font-black transition shadow-xs flex items-center space-x-1 shrink-0 cursor-pointer"
         >
           <HelpCircle className="w-3.5 h-3.5 text-slate-950" />
-          <span>View SOP Guide &amp; Screenshots →</span>
+          <span>View Guide →</span>
         </button>
       </div>
 
