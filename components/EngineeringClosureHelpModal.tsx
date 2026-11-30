@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import {
   X,
   CheckCircle2,
@@ -34,7 +35,18 @@ export const EngineeringClosureHelpModal: React.FC<EngineeringClosureHelpModalPr
   const [activeStep, setActiveStep] = useState<number>(1);
   const [copiedTemplate, setCopiedTemplate] = useState<string | null>(null);
 
-  if (!isOpen) return null;
+  useEffect(() => {
+    if (isOpen) {
+      document.body.style.overflow = 'hidden';
+    } else {
+      document.body.style.overflow = 'unset';
+    }
+    return () => {
+      document.body.style.overflow = 'unset';
+    };
+  }, [isOpen]);
+
+  if (!isOpen || typeof window === 'undefined') return null;
 
   const totalSteps = 6;
 
@@ -44,9 +56,15 @@ export const EngineeringClosureHelpModal: React.FC<EngineeringClosureHelpModalPr
     setTimeout(() => setCopiedTemplate(null), 2500);
   };
 
-  return (
-    <div className="fixed inset-0 z-[9999] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 overflow-hidden animate-fade-in font-sans">
-      <div className="bg-white rounded-2xl max-w-5xl w-full max-h-[92vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden my-auto">
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[99999] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-hidden animate-fade-in font-sans"
+      onClick={onClose}
+    >
+      <div
+        className="bg-white rounded-2xl max-w-4xl w-full max-h-[86vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
         
         {/* ── TOP HEADER (COMPACT) ─────────────────────────────────────────── */}
         <div className="bg-gradient-to-r from-indigo-900 via-indigo-800 to-slate-900 px-5 py-2.5 text-white flex items-center justify-between shrink-0 shadow-md">
@@ -554,6 +572,7 @@ export const EngineeringClosureHelpModal: React.FC<EngineeringClosureHelpModalPr
         </div>
 
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

@@ -249,7 +249,7 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
 
   // Lock body scroll when popup/modal is open
   useEffect(() => {
-    if (editingAction || activePhotoModal) {
+    if (editingAction || activePhotoModal || showHelpGuide) {
       document.body.style.overflow = 'hidden';
     } else {
       document.body.style.overflow = '';
@@ -257,7 +257,7 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
     return () => {
       document.body.style.overflow = '';
     };
-  }, [editingAction, activePhotoModal]);
+  }, [editingAction, activePhotoModal, showHelpGuide]);
 
   // Clean actions
   const sanitizedActions = useMemo(() => {
