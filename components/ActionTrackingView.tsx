@@ -181,7 +181,10 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
         body: JSON.stringify({ actions: currentActionList }),
       });
       const data = await res.json();
-      if (data.success) {
+      if (data.skipped) {
+        setDigestSuccessMsg(data.reason || 'Digest already sent recently.');
+        setTimeout(() => setDigestSuccessMsg(null), 8000);
+      } else if (data.success) {
         setDigestSuccessMsg(`Governance digest emails sent to all departments (${data.totalOpenPoints || 0} open points)!`);
         setTimeout(() => setDigestSuccessMsg(null), 8000);
       } else {

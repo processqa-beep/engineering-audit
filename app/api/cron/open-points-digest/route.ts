@@ -458,9 +458,129 @@ function buildDepartmentHtml(deptDisplayName: string, actions: any[]): string {
   `;
 }
 
-// Handler execution logic (supports both GET for Vercel Cron and POST for manual trigger)
-async function handleCronTrigger(req: NextRequest) {
+const DIGEST_LOCK_ID = '__SYS_DIGEST_LOCK__';
+const MIN_AUTOMATED_GAP_MS = 12 * 24 * 60 * 60 * 1000; // 12 days safety floor covering Feb 16 -> Mar 1 (13d) while enforcing 15-day cycles
+const MANUAL_COOLDOWN_MS = 2 * 60 * 1000; // Prevent accidental double-click sends within 2 minutes
+
+interface DigestLockState {
+  lastSentAt?: string;
+  periodKey?: string;
+  inFlightUntil?: string | null;
+  lastSource?: string;
+}
+
+function getIstPeriodKey(date = new Date()): string {
+  const ist = new Date(date.getTime() + 5.5 * 60 * 60 * 1000);
+  const year = ist.getUTCFullYear();
+  const month = String(ist.getUTCMonth() + 1).padStart(2, '0');
+  const half = ist.getUTCDate() <= 15 ? 'P1' : 'P2';
+  return `${year}-${month}-${half}`;
+}
+
+async function readDigestLock(): Promise<DigestLockState> {
   try {
+    const { data, error } = await supabase
+      .from('sections')
+      .select('description, updated_at')
+      .eq('id', DIGEST_LOCK_ID)
+      .maybeSingle();
+    if (error || !data?.description) return {};
+    return JSON.parse(data.description) as DigestLockState;
+  } catch {
+    return {};
+  }
+}
+
+async function writeDigestLock(state: DigestLockState): Promise<void> {
+  try {
+    await supabase.from('sections').upsert({
+      id: DIGEST_LOCK_ID,
+      name: 'System Digest Schedule Lock',
+      description: JSON.stringify(state),
+      active: false, // Keep false so it never appears in Plant Structure UI
+      updated_at: new Date().toISOString(),
+    });
+  } catch (err) {
+    console.warn('[Digest lock write notice]:', err);
+  }
+}
+
+function isAuthorizedCronGet(req: NextRequest): boolean {
+  const authHeader = req.headers.get('authorization') || '';
+  const cronSecret = process.env.CRON_SECRET;
+  const userAgent = (req.headers.get('user-agent') || '').toLowerCase();
+  const hasVercelCronHeader = Boolean(req.headers.get('x-vercel-cron'));
+  const isVercelCronAgent = userAgent.includes('vercel-cron');
+
+  if (cronSecret && authHeader === `Bearer ${cronSecret}`) {
+    return true;
+  }
+  return isVercelCronAgent || hasVercelCronHeader;
+}
+
+// Handler execution logic (supports both GET for Vercel Cron and POST for manual Admin trigger)
+async function handleCronTrigger(req: NextRequest, source: 'cron' | 'manual') {
+  let previousLock: DigestLockState = {};
+  let acquiredLock = false;
+
+  try {
+    const now = new Date();
+    const currentPeriodKey = getIstPeriodKey(now);
+    previousLock = await readDigestLock();
+
+    // Prevent concurrent in-flight execution (e.g., retry overlapping within 5 minutes)
+    if (previousLock.inFlightUntil) {
+      const inFlightMs = new Date(previousLock.inFlightUntil).getTime();
+      if (!isNaN(inFlightMs) && inFlightMs > now.getTime()) {
+        return NextResponse.json({
+          success: true,
+          skipped: true,
+          reason: 'Digest dispatch is already in progress. Duplicate trigger ignored.',
+        });
+      }
+    }
+
+    if (source === 'cron') {
+      // Enforce 15-day cycle lock for automated triggers
+      if (previousLock.periodKey === currentPeriodKey) {
+        return NextResponse.json({
+          success: true,
+          skipped: true,
+          reason: `Digest already sent for cycle ${currentPeriodKey} (${previousLock.lastSentAt}). Skipping duplicate trigger.`,
+          lastSentAt: previousLock.lastSentAt,
+        });
+      }
+      if (previousLock.lastSentAt) {
+        const elapsedMs = now.getTime() - new Date(previousLock.lastSentAt).getTime();
+        if (!isNaN(elapsedMs) && elapsedMs < MIN_AUTOMATED_GAP_MS) {
+          return NextResponse.json({
+            success: true,
+            skipped: true,
+            reason: `Last digest was sent less than 12 days ago (${previousLock.lastSentAt}). Enforcing 15-day gap.`,
+            lastSentAt: previousLock.lastSentAt,
+          });
+        }
+      }
+    } else if (previousLock.lastSentAt) {
+      // Short cooldown on manual POST to prevent double-clicks
+      const elapsedMs = now.getTime() - new Date(previousLock.lastSentAt).getTime();
+      if (!isNaN(elapsedMs) && elapsedMs < MANUAL_COOLDOWN_MS) {
+        return NextResponse.json({
+          success: true,
+          skipped: true,
+          reason: 'Digest was just sent moments ago. Please wait 2 minutes before resending.',
+          lastSentAt: previousLock.lastSentAt,
+        });
+      }
+    }
+
+    // Acquire in-flight lock before sending any email
+    acquiredLock = true;
+    await writeDigestLock({
+      ...previousLock,
+      inFlightUntil: new Date(now.getTime() + 5 * 60 * 1000).toISOString(),
+    });
+
     let clientActions: any[] = [];
     if (req.method === 'POST') {
       try {
@@ -653,6 +773,21 @@ async function handleCronTrigger(req: NextRequest) {
       }
     }
 
+    const successCount = dispatchedResults.filter((r) => r.success).length;
+    if (successCount > 0 || dispatchedResults.length === 0) {
+      await writeDigestLock({
+        lastSentAt: now.toISOString(),
+        periodKey: currentPeriodKey,
+        inFlightUntil: null,
+        lastSource: source,
+      });
+    } else if (acquiredLock) {
+      await writeDigestLock({
+        ...previousLock,
+        inFlightUntil: null,
+      });
+    }
+
     return NextResponse.json({
       success: true,
       message: `✅ Department governance digest emails dispatched! (${dispatchedResults.length} departments, ${processedActions.length} open points total)`,
@@ -661,6 +796,12 @@ async function handleCronTrigger(req: NextRequest) {
       dispatches: dispatchedResults,
     });
   } catch (err: any) {
+    if (acquiredLock) {
+      await writeDigestLock({
+        ...previousLock,
+        inFlightUntil: null,
+      });
+    }
     console.error('[CRON /api/cron/open-points-digest error]:', err);
     return NextResponse.json(
       { success: false, error: err?.message || 'Internal Server Error' },
@@ -669,11 +810,18 @@ async function handleCronTrigger(req: NextRequest) {
   }
 }
 
-// Support both GET (for Vercel Cron Jobs & automated curls) and POST (for admin manual triggers)
+// Automated schedule endpoint (strictly Vercel Cron only, protected by 15-day database lock)
 export async function GET(req: NextRequest) {
-  return handleCronTrigger(req);
+  if (!isAuthorizedCronGet(req)) {
+    return NextResponse.json(
+      { success: false, error: 'Unauthorized: Automated digest is restricted to Vercel Cron.' },
+      { status: 401 }
+    );
+  }
+  return handleCronTrigger(req, 'cron');
 }
 
+// Admin manual trigger endpoint from Portal UI
 export async function POST(req: NextRequest) {
-  return handleCronTrigger(req);
+  return handleCronTrigger(req, 'manual');
 }

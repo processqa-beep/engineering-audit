@@ -1,9 +1,8 @@
-name: 15-Day Engineering Open Points Cron Digest
+name: 15-Day Engineering Open Points Cron Digest (Manual Only)
 
 on:
-  schedule:
-    # Runs at 03:30 UTC (09:00 AM IST) on the 1st and 16th of every month (every 15 days)
-    - cron: '30 3 1,16 * *'
+  # Scheduled cron removed to prevent duplicate/delayed emails alongside Vercel Cron.
+  # Vercel Cron (vercel.json -> "30 4 1,16 * *") is the sole scheduler for 10:00 AM IST every 15 days.
   workflow_dispatch: # Allows manual trigger anytime from GitHub Actions tab
 
 jobs:
@@ -12,5 +11,5 @@ jobs:
     steps:
       - name: Trigger 15-Day Open Points Digest Email
         run: |
-          echo "Triggering 15-day Open Points Digest on Vercel deployment..."
-          curl -X GET "https://brl-engineering-audit.vercel.app/api/cron/open-points-digest" -H "User-Agent: GitHub-Actions-Cron"
+          echo "Manual trigger should be performed from the Portal Admin UI."
+          echo "Automated schedule runs strictly via Vercel Cron at 10:00 AM IST on the 1st and 16th."
