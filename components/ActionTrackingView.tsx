@@ -161,13 +161,17 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
 
   const handleSendDigestNow = async () => {
     const ok = window.confirm(
-      'Send 15-Day Open Points Governance Digest Emails?\n\n' +
+      'Send 7-Day Open Points Governance Digest Emails?\n\n' +
       'Emails will be dispatched to each respective department FPR with their HOD in CC.\n\n' +
       'Included in CC of each mail:\n' +
       '• Chhayank Dave (chhayank.dave@borosil.com)\n' +
       '• Hiren Dodiya (hiren.dodiya@borosil.com)\n' +
       '• Purvesh Kapadiya (purvesh.kapadiya@borosil.com)\n' +
-      '• Mehul Chikhaliya (mehul.chikhaliya@borosil.com)'
+      '• Mehul Chikhaliya (mehul.chikhaliya@borosil.com)\n' +
+      '• Abhik Panigrahi (abhik.panigrahi@borosil.com)\n\n' +
+      'Escalation CC (when any point is open ≥ 15 days):\n' +
+      '• Ajay Singh (ajay.singh@borosil.com)\n' +
+      '• Melwyn Moses (melwyn.moses@borosil.com)'
     );
     if (!ok) return;
 
@@ -554,10 +558,10 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
               onClick={handleSendDigestNow}
               disabled={sendingDigest}
               className="flex items-center space-x-1.5 px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold transition shadow-xs cursor-pointer shrink-0 disabled:opacity-60"
-              title="Send 15-Day Open Points Infographic Digest email immediately to Mehul, Chhayank, Hiren, Purvesh & Team"
+              title="Send 7-Day Open Points Infographic Digest email immediately to Mehul, Chhayank, Hiren, Purvesh, Abhik & Team"
             >
               <Mail className={`w-3.5 h-3.5 text-rose-600 ${sendingDigest ? 'animate-bounce' : ''}`} />
-              <span>{sendingDigest ? 'Sending Digest...' : '15-Day Digest Email'}</span>
+              <span>{sendingDigest ? 'Sending Digest...' : '7-Day Digest Email'}</span>
             </button>
           )}
 

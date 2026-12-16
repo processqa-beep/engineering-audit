@@ -13,12 +13,19 @@ const supabase = createClient(supabaseUrl, supabaseKey, {
   auth: { persistSession: false },
 });
 
-// Four core governance stakeholders required in CC of EACH mail
-const CORE_FOUR_RECIPIENTS = [
+// Core governance stakeholders required in CC of EACH open points mail
+const CORE_RECIPIENTS = [
   'chhayank.dave@borosil.com',
   'hiren.dodiya@borosil.com',
   'purvesh.kapadiya@borosil.com',
   'mehul.chikhaliya@borosil.com',
+  'abhik.panigrahi@borosil.com',
+];
+
+// Escalation recipients added when any point is not closed within 15 days
+const ESCALATION_15D_RECIPIENTS = [
+  'ajay.singh@borosil.com',
+  'melwyn.moses@borosil.com',
 ];
 
 // Authentic Plant FPR Responsibility Matrix
@@ -486,7 +493,7 @@ function buildDepartmentHtml(deptDisplayName: string, actions: any[]): string {
 }
 
 const DIGEST_LOCK_ID = '__SYS_DIGEST_LOCK__';
-const MIN_AUTOMATED_GAP_MS = 12 * 24 * 60 * 60 * 1000; // 12 days safety floor covering Feb 16 -> Mar 1 (13d) while enforcing 15-day cycles
+const MIN_AUTOMATED_GAP_MS = 6 * 24 * 60 * 60 * 1000; // 6 days safety floor enforcing 7-day weekly cycles
 const MANUAL_COOLDOWN_MS = 2 * 60 * 1000; // Prevent accidental double-click sends within 2 minutes
 
 interface DigestLockState {
@@ -500,8 +507,8 @@ function getIstPeriodKey(date = new Date()): string {
   const ist = new Date(date.getTime() + 5.5 * 60 * 60 * 1000);
   const year = ist.getUTCFullYear();
   const month = String(ist.getUTCMonth() + 1).padStart(2, '0');
-  const half = ist.getUTCDate() <= 15 ? 'P1' : 'P2';
-  return `${year}-${month}-${half}`;
+  const day = String(ist.getUTCDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
 }
 
 async function readDigestLock(): Promise<DigestLockState> {
@@ -568,7 +575,7 @@ async function handleCronTrigger(req: NextRequest, source: 'cron' | 'manual') {
     }
 
     if (source === 'cron') {
-      // Enforce 15-day cycle lock for automated triggers
+      // Enforce 7-day cycle lock for automated triggers
       if (previousLock.periodKey === currentPeriodKey) {
         return NextResponse.json({
           success: true,
@@ -583,7 +590,7 @@ async function handleCronTrigger(req: NextRequest, source: 'cron' | 'manual') {
           return NextResponse.json({
             success: true,
             skipped: true,
-            reason: `Last digest was sent less than 12 days ago (${previousLock.lastSentAt}). Enforcing 15-day gap.`,
+            reason: `Last digest was sent less than 6 days ago (${previousLock.lastSentAt}). Enforcing 7-day gap.`,
             lastSentAt: previousLock.lastSentAt,
           });
         }
@@ -688,9 +695,13 @@ async function handleCronTrigger(req: NextRequest, source: 'cron' | 'manual') {
 
     // 3. Process actions: calculate days open, unpack CAPA, map to live FPR Matrix, attach Auditor Name
     const processedActions = openActions.map((a) => {
+      const dept = a.responsible_department || a.responsibleDepartment || a.department || 'Maintenance';
+      const auditId = a.audit_id || a.auditId;
+      const auditInfo = auditInfoMap.get(auditId);
+      const openedDate = a.created_at || a.createdAt || auditInfo?.date;
       const capa = unpackClosureRemark(a.closure_remark || a.closureRemark);
       const targetDate = capa.targetClosureDate || a.target_closure_date || a.targetClosureDate || a.target_date || a.targetDate;
-      const { days, isOverdue, overdueDays } = calculateDaysOpen(a.created_at || a.createdAt, targetDate);
+      const { days, isOverdue, overdueDays } = calculateDaysOpen(openedDate, targetDate);
 
       // Force status to Overdue if target date has passed
       let effectiveStatus = a.status || 'Open';
@@ -698,9 +709,6 @@ async function handleCronTrigger(req: NextRequest, source: 'cron' | 'manual') {
         effectiveStatus = 'Overdue';
       }
 
-      const dept = a.responsible_department || a.responsibleDepartment || a.department || 'Maintenance';
-      const auditId = a.audit_id || a.auditId;
-      const auditInfo = auditInfoMap.get(auditId);
       const auditDate = formatAuditDate(a.audit_date || a.auditDate || auditInfo?.date || a.created_at || a.createdAt);
       const auditorName = a.auditor_name || a.auditorName || a.auditor || auditInfo?.auditorName || '-';
       const matchedFpr = lookupAuthenticFpr(dept, a.section_id || a.sectionId, a.line_id || a.lineId, liveFprMatrix);
@@ -771,7 +779,7 @@ async function handleCronTrigger(req: NextRequest, source: 'cron' | 'manual') {
       const displayName = PLANT_DEPT_CONFIG[key]?.displayName || rawName;
 
       const toSet = new Set<string>();
-      const ccSet = new Set<string>(CORE_FOUR_RECIPIENTS);
+      const ccSet = new Set<string>(CORE_RECIPIENTS);
 
       items.forEach((it) => {
         const matchedFpr = lookupAuthenticFpr(it.responsibleDepartment || rawName, it.sectionId, it.lineId, liveFprMatrix);
@@ -802,7 +810,14 @@ async function handleCronTrigger(req: NextRequest, source: 'cron' | 'manual') {
         }
       });
 
-      CORE_FOUR_RECIPIENTS.forEach((e) => ccSet.add(e.toLowerCase()));
+      CORE_RECIPIENTS.forEach((e) => ccSet.add(e.toLowerCase()));
+
+      // Escalate to Ajay Singh & Melwyn Moses if any open point is >= 15 days old
+      const hasOver15Days = items.some((it) => Number(it.daysOpen || 0) >= 15);
+      if (hasOver15Days) {
+        ESCALATION_15D_RECIPIENTS.forEach((e) => ccSet.add(e.toLowerCase()));
+      }
+
       toSet.forEach((e) => ccSet.delete(e));
 
       const toList = Array.from(toSet);
@@ -823,6 +838,7 @@ async function handleCronTrigger(req: NextRequest, source: 'cron' | 'manual') {
         dispatchedResults.push({
           department: displayName,
           pointsCount: items.length,
+          escalated15d: hasOver15Days,
           to: toList,
           cc: ccList,
           messageId: info.messageId,
