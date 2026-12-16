@@ -568,58 +568,93 @@ export class StorageEngine {
   }
 
   /**
-   * Look up the best FPR entry for a given department + section + line.
-   * Priority: exact dept+section+line > dept+section+ALL > dept+ALL+line > dept+ALL+ALL > first dept match
+   * Look up ALL matching FPR entries for a given department + section + line at the highest matching specificity tier.
+   * Priority: exact dept+section+line > dept+section+ALL > dept+ALL+line > dept+ALL+ALL > all dept entries
    */
-  public static lookupFpr(
+  public static lookupAllFprs(
     department: string,
     sectionId: string,
-    lineId: string
-  ): FprEntry | null {
-    if (!department) return null;
+    lineId: string,
+    matrixOverride?: FprEntry[]
+  ): FprEntry[] {
+    if (!department) return [];
     const cleanDept = department.trim().toLowerCase();
     const cleanSec = (sectionId || '').trim().toLowerCase();
     const cleanLine = (lineId || '').trim().toLowerCase();
 
-    const matrix = this.getFprMatrix().filter(
+    const secAliases = new Set<string>([cleanSec]);
+    if (cleanSec === 'anneal' || cleanSec === 'an') {
+      secAliases.add('an');
+      secAliases.add('anneal');
+    } else if (cleanSec === 'gr' || cleanSec.startsWith('grind')) {
+      secAliases.add('gr');
+      secAliases.add('grinding');
+    } else if (cleanSec === 'ro' || cleanSec.startsWith('robot')) {
+      secAliases.add('ro');
+      secAliases.add('robot');
+    }
+
+    const sourceMatrix = matrixOverride && matrixOverride.length > 0 ? matrixOverride : this.getFprMatrix();
+    const matrix = sourceMatrix.filter(
       (e) => e.active !== false && e.department && e.department.trim().toLowerCase() === cleanDept
     );
-    if (matrix.length === 0) return null;
+    if (matrix.length === 0) return [];
+
+    const secMatches = (eSec: string) => secAliases.has((eSec || '').trim().toLowerCase());
+    const secIsAll = (eSec: string) => (eSec || '').trim().toUpperCase() === 'ALL' || !eSec;
+    const lineMatches = (eLine: string) => (eLine || '').trim().toLowerCase() === cleanLine;
+    const lineIsAll = (eLine: string) => (eLine || '').trim().toUpperCase() === 'ALL' || !eLine;
 
     // 1. Exact match (section & line)
-    let match = matrix.find(
-      (e) =>
-        (e.sectionId || '').trim().toLowerCase() === cleanSec &&
-        (e.lineId || '').trim().toLowerCase() === cleanLine
-    );
+    let matches = matrix.filter((e) => secMatches(e.sectionId) && lineMatches(e.lineId));
     // 2. Section match + ALL line
-    if (!match) {
-      match = matrix.find(
-        (e) =>
-          (e.sectionId || '').trim().toLowerCase() === cleanSec &&
-          ((e.lineId || '').trim().toUpperCase() === 'ALL' || !e.lineId)
-      );
+    if (matches.length === 0) {
+      matches = matrix.filter((e) => secMatches(e.sectionId) && lineIsAll(e.lineId));
     }
     // 3. ALL section + Line match
-    if (!match) {
-      match = matrix.find(
-        (e) =>
-          ((e.sectionId || '').trim().toUpperCase() === 'ALL' || !e.sectionId) &&
-          (e.lineId || '').trim().toLowerCase() === cleanLine
-      );
+    if (matches.length === 0) {
+      matches = matrix.filter((e) => secIsAll(e.sectionId) && lineMatches(e.lineId));
     }
     // 4. Any section + any line (Global department FPR)
-    if (!match) {
-      match = matrix.find(
-        (e) =>
-          ((e.sectionId || '').trim().toUpperCase() === 'ALL' || !e.sectionId) &&
-          ((e.lineId || '').trim().toUpperCase() === 'ALL' || !e.lineId)
-      );
+    if (matches.length === 0) {
+      matches = matrix.filter((e) => secIsAll(e.sectionId) && lineIsAll(e.lineId));
     }
-    // 5. Fallback: first active entry in this department
-    if (!match) {
-      match = matrix[0];
+    // 5. Fallback: all active entries in this department
+    if (matches.length === 0) {
+      matches = matrix;
     }
-    return match || null;
+    return matches;
+  }
+
+  /**
+   * Look up the merged FPR entry (combining all matching rows at the highest specificity tier)
+   * for a given department + section + line.
+   */
+  public static lookupFpr(
+    department: string,
+    sectionId: string,
+    lineId: string,
+    matrixOverride?: FprEntry[]
+  ): FprEntry | null {
+    const matches = this.lookupAllFprs(department, sectionId, lineId, matrixOverride);
+    if (matches.length === 0) return null;
+    if (matches.length === 1) return matches[0];
+
+    const splitUnique = (vals: (string | undefined)[]) =>
+      Array.from(
+        new Set(
+          vals
+            .filter(Boolean)
+            .flatMap((v) => (v || '').split(',').map((s) => s.trim()).filter(Boolean))
+        )
+      ).join(', ');
+
+    return {
+      ...matches[0],
+      fprName: Array.from(new Set(matches.map((m) => m.fprName?.trim()).filter(Boolean))).join(', '),
+      fprEmail: splitUnique(matches.map((m) => m.fprEmail)),
+      hodName: Array.from(new Set(matches.map((m) => m.hodName?.trim()).filter(Boolean))).join(', '),
+      hodEmail: splitUnique(matches.map((m) => m.hodEmail)),
+    };
   }
 }

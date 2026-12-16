@@ -243,7 +243,8 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
     header: AuditHeader;
     results: AuditResult[];
     actions: ActionItem[];
-    syncResult?: { status: string; message: string; driveFolderId?: string; driveFolderUrl?: string };
+    syncResult?: { status: string; message: string; driveFolderId?: string; driveFolderUrl?: string; uploadedPhotoMap?: Record<string, string> };
+    emailStatus?: { status: 'SENDING' | 'SENT' | 'SKIPPED' | 'ERROR'; message: string };
   } | null>(null);
 
   // Cascading Sub-Sections for selected Section
@@ -548,9 +549,10 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
   const handleAssignedDeptChange = (index: number, dept: string) => {
     let defaultPerson = '';
     if (dept) {
-      const fprMatch = StorageEngine.lookupFpr(dept, sectionId, lineId);
-      const employees = StorageEngine.getEmployees();
-      const deptEmp = employees.find(
+      const fprSource = allFprMatrix.length > 0 ? allFprMatrix : StorageEngine.getFprMatrix();
+      const empSource = allEmployees.length > 0 ? allEmployees : StorageEngine.getEmployees();
+      const fprMatch = StorageEngine.lookupFpr(dept, sectionId, lineId, fprSource);
+      const deptEmp = empSource.find(
         (e) => (e.department || '').toLowerCase().trim() === dept.toLowerCase().trim() && e.status === 'Approved' && e.active
       );
       defaultPerson = fprMatch?.fprName || deptEmp?.name || '';
@@ -793,6 +795,21 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
       return;
     }
 
+    // Ensure every NG deviation has a Department (FPR Auto) selected so open points & emails route properly
+    const missingDeptNGs = evaluatedStates.filter(
+      (cs) => cs.status === 'NG' && !cs.assignedDept?.trim()
+    );
+    if (missingDeptNGs.length > 0) {
+      const listPreview = missingDeptNGs
+        .slice(0, 5)
+        .map((cs) => `• ${cs.component.name || 'Component'}: ${cs.checkpoint.checkpointText}`)
+        .join('\n');
+      alert(
+        `Please select "Assign Dept (FPR Auto)" for all ${missingDeptNGs.length} NG deviation(s) before submitting so the assigned FPR receives the email and open point:\n\n${listPreview}${missingDeptNGs.length > 5 ? `\n...and ${missingDeptNGs.length - 5} more.` : ''}`
+      );
+      return;
+    }
+
     setSubmitting(true);
 
     const now = new Date();
@@ -802,8 +819,8 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
     const randNum = Math.floor(1000 + Math.random() * 9000);
     const auditId = `ENG-${dateStr.replace(/-/g, '')}-${cleanLine}-${randNum}`;
 
-    const allEmployeesList = StorageEngine.getEmployees();
-    const allFprList = StorageEngine.getFprMatrix();
+    const allEmployeesList = allEmployees.length > 0 ? allEmployees : StorageEngine.getEmployees();
+    const allFprList = allFprMatrix.length > 0 ? allFprMatrix : StorageEngine.getFprMatrix();
 
     const selectedSecObj = sections.find((s) => s.id === sectionId);
     const selectedSubSecObj = allSubSections.find((ss) => ss.id === subSectionId);
@@ -876,7 +893,7 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
       .filter((cs) => cs.status === 'NG')
       .map((cs, idx) => {
         const targetDept = cs.assignedDept?.trim() || '';
-        const fprEntry = targetDept ? StorageEngine.lookupFpr(targetDept, sectionId, lineId) : null;
+        const fprEntry = targetDept ? StorageEngine.lookupFpr(targetDept, sectionId, lineId, allFprList) : null;
 
         const fprByName = allFprList.find(
           (f) => f.active && f.fprName.toLowerCase().trim() === (cs.assignedTo || '').toLowerCase().trim()
@@ -888,16 +905,19 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
 
         const responsiblePerson =
           cs.assignedTo ||
-          fprByName?.fprName ||
           fprEntry?.fprName ||
+          fprByName?.fprName ||
           assignedEmployee?.name ||
           (targetDept ? `${targetDept} Team` : 'Action Owner');
 
-        const assignedEmail =
-          fprByName?.fprEmail ||
-          assignedEmployee?.email ||
-          fprEntry?.fprEmail ||
-          '';
+        const emailParts = Array.from(
+          new Set(
+            [fprEntry?.fprEmail, fprByName?.fprEmail, assignedEmployee?.email]
+              .filter(Boolean)
+              .flatMap((s) => (s || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean))
+          )
+        );
+        const assignedEmail = emailParts.join(', ');
 
         const deptHOD = allEmployeesList.find(
           (e) =>
@@ -907,8 +927,15 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
             e.status === 'Approved'
         );
 
-        const ccPerson = fprByName?.hodName || fprEntry?.hodName || deptHOD?.name || 'Process QA Admin';
-        const ccEmail = fprByName?.hodEmail || fprEntry?.hodEmail || deptHOD?.email || 'mehul.chikhaliya@borosil.com';
+        const ccPerson = fprEntry?.hodName || fprByName?.hodName || deptHOD?.name || 'Process QA Admin';
+        const ccParts = Array.from(
+          new Set(
+            [fprEntry?.hodEmail, fprByName?.hodEmail, deptHOD?.email]
+              .filter(Boolean)
+              .flatMap((s) => (s || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean))
+          )
+        );
+        const ccEmail = ccParts.length > 0 ? ccParts.join(', ') : 'mehul.chikhaliya@borosil.com';
 
         return {
           actionId: `ACT-${auditId.replace(/[^A-Za-z0-9]/g, '')}-${idx + 1}`,
@@ -952,27 +979,67 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
 
     // ── STEP 2: Show success screen IMMEDIATELY (no waiting for network) ─────
     setSubmitting(false);
-    setLastSubmittedAudit({ header, results, actions, syncResult: undefined });
+    setLastSubmittedAudit({
+      header,
+      results,
+      actions,
+      syncResult: undefined,
+      emailStatus:
+        actions.length > 0
+          ? { status: 'SENDING', message: 'Sending deviation alerts to assigned FPR list…' }
+          : { status: 'SKIPPED', message: 'No NG deviations found — no alert emails needed.' },
+    });
 
     if (summary.overall !== 'FAIL') {
       try { confetti({ particleCount: 80, spread: 60, origin: { y: 0.6 } }); } catch (e) {}
     }
 
-    // ── STEP 3: Fire cloud sync + email in background (non-blocking) ──────────
-    // This runs silently after the user is already on the success screen.
+    // ── STEP 3: Sync to Supabase + dispatch awaited department FPR emails ─────
     (async () => {
       try {
-        let syncResult: { status: string; message: string } | undefined;
+        let syncResult: { status: string; message: string; uploadedPhotoMap?: Record<string, string> } | undefined;
         if (SupabaseBackendClient.isConfigured()) {
           syncResult = await SupabaseBackendClient.submitAudit(header, results, actions);
         }
-        // Update sync badge silently if the modal is still open
         setLastSubmittedAudit((prev) => prev ? { ...prev, syncResult } : prev);
 
         // Dispatch strictly department-specific email notifications
         if (actions.length > 0) {
+          const uploadedMap = syncResult?.uploadedPhotoMap || {};
+
+          // Replace heavy base64 photos with lightweight Supabase Storage HTTPS URLs to prevent Vercel 413 payload errors
+          const resolvePhotoUrl = (photoUrl?: string | null, resultId?: string, checkpointId?: string, checkpointText?: string) => {
+            if (resultId && uploadedMap[resultId]) return uploadedMap[resultId];
+            if (checkpointId && uploadedMap[`ck:${checkpointId}`]) return uploadedMap[`ck:${checkpointId}`];
+            if (checkpointText && uploadedMap[`txt:${checkpointText.trim().toLowerCase()}`]) {
+              return uploadedMap[`txt:${checkpointText.trim().toLowerCase()}`];
+            }
+            return photoUrl || undefined;
+          };
+
+          const emailResults = results.map((r) => {
+            const url = resolvePhotoUrl(r.photoUrl, r.id, r.checkpointId, r.checkpointText);
+            // Strip large base64 from emailResults if needed; actions carry the attachment fallback
+            return {
+              ...r,
+              photoUrl: url && url.startsWith('http') ? url : undefined,
+            };
+          });
+
+          const emailActions = actions.map((a) => ({
+            ...a,
+            photoUrl: resolvePhotoUrl(a.photoUrl, undefined, undefined, a.checkpointText),
+          }));
+
+          // Refresh cloud FPR list if any action is missing emails
+          let latestFprs = allFprList;
+          if (emailActions.some((a) => !a.assignedEmail)) {
+            const fresh = await SupabaseBackendClient.fetchFprMatrix().catch(() => []);
+            if (fresh && fresh.length > 0) latestFprs = fresh;
+          }
+
           const deptActionMap = new Map<string, ActionItem[]>();
-          actions.forEach((act) => {
+          emailActions.forEach((act) => {
             const dept = act.responsibleDepartment?.trim() || 'General Engineering';
             if (!deptActionMap.has(dept)) {
               deptActionMap.set(dept, []);
@@ -980,8 +1047,7 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
             deptActionMap.get(dept)!.push(act);
           });
 
-          // Send an email to EACH assigned department containing ONLY their specific points
-          for (const [dept, deptActions] of deptActionMap.entries()) {
+          const sendTasks = Array.from(deptActionMap.entries()).map(async ([dept, deptActions]) => {
             const deptToList: string[] = Array.from(
               new Set(
                 deptActions
@@ -991,36 +1057,40 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
               )
             );
 
-            // If no email was found on the action, fallback to looking up the FPR for this department
-            if (deptToList.length === 0 && dept && dept !== 'General') {
-              const fallbackFpr = StorageEngine.lookupFpr(dept, sectionId, lineId);
+            const deptCcSet = new Set<string>(
+              deptActions
+                .map((a) => a.ccEmail)
+                .filter(Boolean)
+                .flatMap((c) => (c || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean))
+            );
+            if (auditorEmail) deptCcSet.add(auditorEmail.trim().toLowerCase());
+
+            // Always consult fresh FPR Matrix for this dept + section + line so all FPRs & HODs are included
+            if (dept && dept !== 'General' && dept !== 'General Engineering') {
+              const fallbackFpr = StorageEngine.lookupFpr(dept, sectionId, lineId, latestFprs);
               if (fallbackFpr?.fprEmail) {
                 fallbackFpr.fprEmail.split(',').forEach((em) => {
                   const cleaned = em.trim().toLowerCase();
                   if (cleaned && !deptToList.includes(cleaned)) deptToList.push(cleaned);
                 });
               }
+              if (fallbackFpr?.hodEmail) {
+                fallbackFpr.hodEmail.split(',').forEach((em) => {
+                  const cleaned = em.trim().toLowerCase();
+                  if (cleaned) deptCcSet.add(cleaned);
+                });
+              }
             }
 
-            const deptCcList: string[] = Array.from(
-              new Set([
-                ...deptActions
-                  .map((a) => a.ccEmail)
-                  .filter(Boolean)
-                  .flatMap((c) => (c || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean)),
-                ...(auditorEmail ? [auditorEmail.trim().toLowerCase()] : []),
-              ])
-            );
-
-            // Match ONLY results that correspond directly to this department's action checkpoints
+            const deptCcList = Array.from(deptCcSet);
             const deptActionCheckpointTexts = new Set(
               deptActions.map((a) => (a.checkpointText || '').trim().toLowerCase())
             );
-            const deptResults = results.filter((r) =>
+            const deptResults = emailResults.filter((r) =>
               deptActionCheckpointTexts.has((r.checkpointText || '').trim().toLowerCase())
             );
 
-            fetch('/api/send-email', {
+            const mailRes = await fetch('/api/send-email', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -1032,8 +1102,36 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
                 results: deptResults.length > 0 ? deptResults : undefined,
                 actions: deptActions,
               }),
-            }).catch((mailErr) => console.warn(`[Background email dispatch notice for ${dept}]:`, mailErr));
-          }
+            });
+            const mailJson = await mailRes.json().catch(() => ({}));
+            if (!mailRes.ok || mailJson.status === 'ERROR') {
+              throw new Error(`${dept}: ${mailJson.message || mailRes.statusText}`);
+            }
+            return `${dept} (${deptToList.join(', ') || 'Admin'})`;
+          });
+
+          const settled = await Promise.allSettled(sendTasks);
+          const sentDepts = settled
+            .filter((r): r is PromiseFulfilledResult<string> => r.status === 'fulfilled')
+            .map((r) => r.value);
+          const failedDepts = settled
+            .filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+            .map((r) => r.reason?.message || 'Send failed');
+
+          setLastSubmittedAudit((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  emailStatus:
+                    failedDepts.length === 0
+                      ? { status: 'SENT', message: `FPR Emails Sent ✓ (${sentDepts.join(' • ')})` }
+                      : {
+                          status: 'ERROR',
+                          message: `Sent: ${sentDepts.length}, Failed: ${failedDepts.join('; ')}`,
+                        },
+                }
+              : prev
+          );
         }
       } catch (err: any) {
         console.log('[Background sync notice]:', err?.message);
@@ -1043,8 +1141,12 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
                 ...prev,
                 syncResult: {
                   status: 'LOCAL_SAVED',
-                  message: 'Syncing in background. Audit saved locally.',
+                  message: `Cloud sync notice: ${err?.message || 'Saved locally.'}`,
                 },
+                emailStatus:
+                  prev.emailStatus?.status === 'SENDING'
+                    ? { status: 'ERROR', message: `Email dispatch error: ${err?.message || 'Failed'}` }
+                    : prev.emailStatus,
               }
             : prev
         );
@@ -1359,7 +1461,7 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
                           );
 
                           // Lookup exact/best FPR match for this checkpoint's department, section, and line
-                          const fprMatch = StorageEngine.lookupFpr(state.assignedDept, sectionId, lineId);
+                          const fprMatch = StorageEngine.lookupFpr(state.assignedDept, sectionId, lineId, allFprMatrix);
 
                           // Collect candidate persons for this department from FPR Matrix AND Employees
                           const fprCandidates = activeFprs
@@ -1736,7 +1838,31 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
                   <CheckCircle className="w-4 h-4 text-slate-400 shrink-0" />
                   <div>
                     <p className="text-slate-700 font-bold">Saved Locally — Syncing when connected</p>
-                    <p className="text-slate-400 text-[10px]">Audit is recorded. Cloud sync will retry automatically.</p>
+                    <p className="text-slate-400 text-[10px]">{lastSubmittedAudit.syncResult.message || 'Audit is recorded. Cloud sync will retry automatically.'}</p>
+                  </div>
+                </div>
+              )}
+
+              {/* FPR Email Dispatch Status */}
+              {lastSubmittedAudit.emailStatus && lastSubmittedAudit.emailStatus.status !== 'SKIPPED' && (
+                <div
+                  className={`p-3 rounded-2xl text-xs font-semibold border ${
+                    lastSubmittedAudit.emailStatus.status === 'SENT'
+                      ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                      : lastSubmittedAudit.emailStatus.status === 'ERROR'
+                      ? 'bg-rose-50 border-rose-300 text-rose-800'
+                      : 'bg-blue-50 border-blue-200 text-blue-800'
+                  }`}
+                >
+                  <div className="flex items-center space-x-1.5 font-bold">
+                    {lastSubmittedAudit.emailStatus.status === 'SENDING' ? (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    ) : lastSubmittedAudit.emailStatus.status === 'SENT' ? (
+                      <CheckCircle className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    ) : (
+                      <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                    )}
+                    <span className="break-words">{lastSubmittedAudit.emailStatus.message}</span>
                   </div>
                 </div>
               )}

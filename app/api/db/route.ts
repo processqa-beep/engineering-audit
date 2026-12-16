@@ -460,50 +460,53 @@ export async function POST(req: NextRequest) {
 
       // Insert Action Items
       if (actions && actions.length > 0) {
-        const actionRows = actions.map((a: any) => {
-          const matchRes = resultsWithUploadedPhotos.find(
-            (r: any) =>
-              (r.checkpointText && r.checkpointText === a.checkpointText) ||
-              (r.componentName && r.componentName === a.componentName)
-          );
-          return {
-            action_id: a.actionId,
-            audit_id: header.auditId,
-            section_id: a.sectionId,
-            section_name: a.sectionName,
-            sub_section_id: a.subSectionId,
-            sub_section_name: a.subSectionName,
-            line_id: a.lineId,
-            line_name: a.lineName,
-            equipment_id: a.equipmentId,
-            equipment_name: a.equipmentName,
-            component_name: a.componentName,
-            checkpoint_text: a.checkpointText,
-            observation: a.observation,
-            recommendedAction: a.recommendedAction,
-            responsible_person: a.responsiblePerson,
-            responsible_department: a.responsibleDepartment,
-            assigned_email: a.assignedEmail,
-            cc_person: a.ccPerson,
-            cc_email: a.ccEmail,
-            target_date: a.targetDate,
-            priority: a.priority,
-            status: a.status || 'Open',
-            photo_url: a.photoUrl || matchRes?.photoUrl || null,
-            created_at: a.createdAt || new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-          };
-        });
+        const actionRows = actions.map((a: any) => ({
+          action_id: a.actionId,
+          audit_id: header.auditId,
+          section_id: a.sectionId || '',
+          section_name: a.sectionName || '',
+          sub_section_id: a.subSectionId || '',
+          sub_section_name: a.subSectionName || '',
+          line_id: a.lineId || '',
+          line_name: a.lineName || '',
+          equipment_id: a.equipmentId || '',
+          equipment_name: a.equipmentName || '',
+          component_name: a.componentName || '',
+          checkpoint_text: a.checkpointText || '',
+          observation: a.observation || '',
+          recommended_action: a.recommendedAction || '',
+          responsible_person: a.responsiblePerson || '',
+          responsible_department: a.responsibleDepartment || '',
+          assigned_email: a.assignedEmail || '',
+          cc_person: a.ccPerson || '',
+          cc_email: a.ccEmail || '',
+          target_date: a.targetDate || null,
+          priority: a.priority || 'High',
+          status: a.status || 'Open',
+          created_at: a.createdAt || new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        }));
 
         const { error: actionsError } = await supabase.from('action_items').upsert(actionRows);
         if (actionsError) {
           console.error('[Supabase Action Items Error]:', actionsError);
+          throw new Error(`Failed to save action items: ${actionsError.message}`);
         }
       }
+
+      const uploadedPhotoMap: Record<string, string> = {};
+      resultsWithUploadedPhotos.forEach((r: any) => {
+        if (r.photoUrl && typeof r.photoUrl === 'string' && r.photoUrl.startsWith('http')) {
+          if (r.id) uploadedPhotoMap[r.id] = r.photoUrl;
+          if (r.checkpointId) uploadedPhotoMap[`ck:${r.checkpointId}`] = r.photoUrl;
+          if (r.checkpointText) uploadedPhotoMap[`txt:${r.checkpointText.trim().toLowerCase()}`] = r.photoUrl;
+        }
+      });
 
       return NextResponse.json({
         success: true,
         message: '✅ Audit & Photos Saved via Vercel Server Proxy!',
+        uploadedPhotoMap,
       });
     }
 
@@ -827,12 +830,11 @@ export async function POST(req: NextRequest) {
           assigned_email: base.assignedEmail || '',
           cc_person: base.ccPerson || '',
           cc_email: base.ccEmail || '',
-          target_date: base.targetDate || '',
+          target_date: base.targetDate || null,
           priority: base.priority || 'Medium',
           status: updates.status || base.status || 'Open',
           closure_remark: packedRemark,
           closure_photo_url: finalPhotoUrl !== undefined ? finalPhotoUrl : (base.closurePhotoUrl || null),
-          photo_url: base.photoUrl || null,
           closed_date: updates.status === 'Closed' ? (updates.closedDate || new Date().toISOString().substring(0, 10)) : null,
           created_at: base.createdAt || new Date().toISOString(),
           updated_at: new Date().toISOString(),

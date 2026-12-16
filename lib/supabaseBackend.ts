@@ -84,7 +84,7 @@ export class SupabaseBackendClient {
     header: AuditHeader,
     results: AuditResult[],
     actions: ActionItem[]
-  ): Promise<{ status: string; message: string }> {
+  ): Promise<{ status: string; message: string; uploadedPhotoMap?: Record<string, string> }> {
     // 1. Always save in local storage first for offline recovery
     StorageEngine.saveAudit(header, results, actions);
 
@@ -107,6 +107,7 @@ export class SupabaseBackendClient {
       return {
         status: 'SUCCESS',
         message: '✅ Audit & Photos Saved via Vercel Server Proxy!',
+        uploadedPhotoMap: data.uploadedPhotoMap || {},
       };
     } catch (err: any) {
       console.warn('[Server Proxy Submit Exception]:', err);

@@ -88,35 +88,58 @@ const AUTHENTIC_FPR_MATRIX = [
   },
 ];
 
-function lookupAuthenticFpr(department: string, sectionId?: string, lineId?: string) {
+function lookupAuthenticFpr(
+  department: string,
+  sectionId?: string,
+  lineId?: string,
+  liveMatrix?: any[]
+) {
   const cleanDept = (department || '').trim().toLowerCase();
   const cleanSec = (sectionId || '').trim().toUpperCase();
   const cleanLine = (lineId || '').trim().toUpperCase();
 
-  const deptEntries = AUTHENTIC_FPR_MATRIX.filter(
-    (e) => e.department.toLowerCase() === cleanDept
+  const secAliases = new Set<string>([cleanSec]);
+  if (cleanSec === 'ANNEAL' || cleanSec === 'AN') {
+    secAliases.add('AN');
+    secAliases.add('ANNEAL');
+  } else if (cleanSec === 'GR' || cleanSec.startsWith('GRIND')) {
+    secAliases.add('GR');
+    secAliases.add('GRINDING');
+  } else if (cleanSec === 'RO' || cleanSec.startsWith('ROBOT')) {
+    secAliases.add('RO');
+    secAliases.add('ROBOT');
+  }
+
+  const matrix = liveMatrix && liveMatrix.length > 0 ? liveMatrix : AUTHENTIC_FPR_MATRIX;
+  const deptEntries = matrix.filter(
+    (e) => (e.department || '').trim().toLowerCase() === cleanDept
   );
   if (deptEntries.length === 0) return null;
 
-  let match = deptEntries.find(
-    (e) => e.sectionId === cleanSec && e.lineId === cleanLine
-  );
-  if (!match) {
-    match = deptEntries.find(
-      (e) => e.sectionId === cleanSec && (e.lineId === 'ALL' || !e.lineId)
-    );
+  const secMatches = (s?: string) => secAliases.has((s || '').trim().toUpperCase());
+  const secIsAll = (s?: string) => (s || '').trim().toUpperCase() === 'ALL' || !s;
+  const lineMatches = (l?: string) => (l || '').trim().toUpperCase() === cleanLine;
+  const lineIsAll = (l?: string) => (l || '').trim().toUpperCase() === 'ALL' || !l;
+
+  let matches = deptEntries.filter((e) => secMatches(e.sectionId) && lineMatches(e.lineId));
+  if (matches.length === 0) {
+    matches = deptEntries.filter((e) => secMatches(e.sectionId) && lineIsAll(e.lineId));
   }
-  if (!match) {
-    match = deptEntries.find(
-      (e) => (e.sectionId === 'ALL' || !e.sectionId) && e.lineId === cleanLine
-    );
+  if (matches.length === 0) {
+    matches = deptEntries.filter((e) => secIsAll(e.sectionId) && lineMatches(e.lineId));
   }
-  if (!match) {
-    match = deptEntries.find(
-      (e) => (e.sectionId === 'ALL' || !e.sectionId) && (e.lineId === 'ALL' || !e.lineId)
-    );
+  if (matches.length === 0) {
+    matches = deptEntries.filter((e) => secIsAll(e.sectionId) && lineIsAll(e.lineId));
   }
-  return match || deptEntries[0];
+  if (matches.length === 0) {
+    matches = deptEntries;
+  }
+
+  return {
+    ...matches[0],
+    fprEmail: matches.map((m) => m.fprEmail).filter(Boolean).join(', '),
+    hodEmail: matches.map((m) => m.hodEmail).filter(Boolean).join(', '),
+  };
 }
 
 // Department display name configuration
@@ -684,6 +707,26 @@ async function handleCronTrigger(req: NextRequest, source: 'cron' | 'manual') {
       tls: { rejectUnauthorized: false },
     });
 
+    // 4.5 Load live FPR Matrix from Supabase (with fallback to default authentic matrix)
+    let liveFprMatrix: any[] = AUTHENTIC_FPR_MATRIX;
+    try {
+      const { data: fprRows, error: fprErr } = await supabase
+        .from('fpr_matrix')
+        .select('*')
+        .eq('active', true);
+      if (!fprErr && fprRows && fprRows.length > 0) {
+        liveFprMatrix = fprRows.map((f: any) => ({
+          department: f.department,
+          sectionId: f.section_id || 'ALL',
+          lineId: f.line_id || 'ALL',
+          fprName: f.fpr_name,
+          fprEmail: f.fpr_email,
+          hodName: f.hod_name,
+          hodEmail: f.hod_email,
+        }));
+      }
+    } catch (_) {}
+
     // 5. Group actions by department
     const groups: Record<string, { rawName: string; items: any[] }> = {};
     processedActions.forEach((act) => {
@@ -707,8 +750,8 @@ async function handleCronTrigger(req: NextRequest, source: 'cron' | 'manual') {
       const ccSet = new Set<string>(CORE_FOUR_RECIPIENTS);
 
       items.forEach((it) => {
-        // Look up against authentic FPR Responsibility Matrix for this section/line
-        const matchedFpr = lookupAuthenticFpr(it.responsibleDepartment || rawName, it.sectionId, it.lineId);
+        // Look up against live FPR Responsibility Matrix for this section/line
+        const matchedFpr = lookupAuthenticFpr(it.responsibleDepartment || rawName, it.sectionId, it.lineId, liveFprMatrix);
         if (matchedFpr) {
           (matchedFpr.fprEmail || '')
             .split(',')
