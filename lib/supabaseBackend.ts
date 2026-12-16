@@ -941,4 +941,73 @@ export class SupabaseBackendClient {
       return { success: false, message: err?.message || 'Network error' };
     }
   }
+
+  // ── 11. CLOUD SAVED AUDIT DRAFTS VIA SERVER PROXY ──────────────────────────
+  public static async fetchDrafts(): Promise<{ header: Partial<AuditHeader>; states: any[] }[]> {
+    const localDrafts = StorageEngine.getDrafts();
+    try {
+      const res = await fetch(`/api/db?action=fetchDrafts&_t=${Date.now()}`, { cache: 'no-store' });
+      const json = await res.json();
+      if (res.ok && json.success && Array.isArray(json.data)) {
+        const cloudDrafts = json.data as { header: Partial<AuditHeader>; states: any[] }[];
+        const mergedMap = new Map<string, { header: Partial<AuditHeader>; states: any[] }>();
+        // Prefer cloud version when same draftId exists, keep any unsynced local-only drafts too
+        localDrafts.forEach((d) => {
+          if (d?.header?.auditId) mergedMap.set(d.header.auditId, d);
+        });
+        cloudDrafts.forEach((d) => {
+          if (d?.header?.auditId) mergedMap.set(d.header.auditId, d);
+        });
+        return Array.from(mergedMap.values()).sort((a, b) =>
+          (b.header?.updatedAt || b.header?.date || '').localeCompare(a.header?.updatedAt || a.header?.date || '')
+        );
+      }
+    } catch (err) {
+      console.warn('[Fetch Cloud Drafts Notice]:', err);
+    }
+    return localDrafts;
+  }
+
+  public static async saveDraft(draft: {
+    header: Partial<AuditHeader>;
+    states: any[];
+  }): Promise<{ success: boolean; draft: { header: Partial<AuditHeader>; states: any[] }; cloudSaved: boolean }> {
+    const savedLocal = StorageEngine.saveDraft(draft);
+    try {
+      const res = await fetch('/api/db', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'SAVE_DRAFT',
+          payload: savedLocal,
+        }),
+      });
+      const json = await res.json();
+      if (res.ok && json.success && json.draft) {
+        StorageEngine.saveDraft(json.draft);
+        return { success: true, draft: json.draft, cloudSaved: true };
+      }
+    } catch (err) {
+      console.warn('[Save Cloud Draft Notice]:', err);
+    }
+    return { success: true, draft: savedLocal, cloudSaved: false };
+  }
+
+  public static async deleteDraft(auditId: string): Promise<boolean> {
+    StorageEngine.deleteDraft(auditId);
+    try {
+      const res = await fetch('/api/db', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'DELETE_DRAFT',
+          payload: { auditId },
+        }),
+      });
+      const json = await res.json();
+      return Boolean(json.success);
+    } catch {
+      return false;
+    }
+  }
 }

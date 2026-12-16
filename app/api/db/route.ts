@@ -373,6 +373,30 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ success: true, config, lock });
     }
 
+    // 10. FETCH CLOUD SAVED DRAFTS
+    if (action === 'fetchDrafts') {
+      const { data, error } = await supabase
+        .from('sections')
+        .select('id, name, description, updated_at')
+        .like('id', '__SYS_DRAFT__%')
+        .eq('active', false)
+        .order('updated_at', { ascending: false });
+
+      if (error) throw error;
+
+      const drafts = (data || [])
+        .map((row: any) => {
+          try {
+            return JSON.parse(row.description);
+          } catch {
+            return null;
+          }
+        })
+        .filter((d: any) => d && d.header && d.header.auditId);
+
+      return NextResponse.json({ success: true, data: drafts });
+    }
+
     return NextResponse.json({ success: false, message: 'Invalid action' }, { status: 400 });
   } catch (err: any) {
     console.error('[API /api/db GET Error]:', err);
@@ -1077,6 +1101,77 @@ export async function POST(req: NextRequest) {
 
       if (error) throw error;
       return NextResponse.json({ success: true, config: cleanConfig, message: 'Digest & escalation settings saved.' });
+    }
+
+    // 10. SAVE DRAFT TO SUPABASE CLOUD (WITH PHOTO UPLOAD)
+    if (action === 'SAVE_DRAFT') {
+      const { header, states } = payload || {};
+      const draftId = header?.auditId || `DRAFT-${Date.now()}`;
+      const cleanHeader = { ...header, auditId: draftId, isDraft: true, updatedAt: new Date().toISOString() };
+
+      const uploadedStates = await Promise.all(
+        (states || []).map(async (st: any, idx: number) => {
+          let finalPhotoUrl = st.photoUrl;
+          if (finalPhotoUrl && typeof finalPhotoUrl === 'string' && finalPhotoUrl.startsWith('data:image')) {
+            try {
+              const parts = finalPhotoUrl.split(';base64,');
+              const contentType = parts[0].split(':')[1] || 'image/jpeg';
+              const buffer = Buffer.from(parts[1], 'base64');
+              const fileName = `${draftId.replace(/[^a-zA-Z0-9_-]/g, '_')}_${idx}_${Date.now()}.jpg`;
+              const filePath = `drafts/${fileName}`;
+
+              const { error: uploadErr } = await supabase.storage
+                .from('audit-photos')
+                .upload(filePath, buffer, { contentType, upsert: true });
+
+              if (!uploadErr) {
+                const { data: urlData } = supabase.storage.from('audit-photos').getPublicUrl(filePath);
+                if (urlData?.publicUrl) finalPhotoUrl = urlData.publicUrl;
+              }
+            } catch (pErr) {
+              console.warn('[Draft photo upload notice]:', pErr);
+            }
+          }
+
+          return {
+            checkpointId: st.checkpointId || st.checkpoint?.id || '',
+            checkpointText: st.checkpointText || st.checkpoint?.checkpointText || '',
+            componentName: st.componentName || st.component?.name || st.checkpoint?.componentName || '',
+            status: st.status || '',
+            actualValue: st.actualValue || '',
+            observationNotes: st.observationNotes || '',
+            recommendedAction: st.recommendedAction || '',
+            assignedDept: st.assignedDept || '',
+            assignedTo: st.assignedTo || '',
+            photoUrl: finalPhotoUrl || undefined,
+          };
+        })
+      );
+
+      const draftObj = { header: cleanHeader, states: uploadedStates };
+      const { error } = await supabase.from('sections').upsert({
+        id: `__SYS_DRAFT__${draftId}`,
+        name: `Draft: ${cleanHeader.sectionName || cleanHeader.sectionId || 'Audit'} (${cleanHeader.auditorName || 'Auditor'})`,
+        description: JSON.stringify(draftObj),
+        active: false, // Hidden system record so it never enters Plant Structure
+        updated_at: new Date().toISOString(),
+      });
+
+      if (error) throw error;
+      return NextResponse.json({ success: true, draft: draftObj });
+    }
+
+    // 11. DELETE CLOUD DRAFT
+    if (action === 'DELETE_DRAFT') {
+      const { auditId } = payload || {};
+      if (auditId) {
+        const { error } = await supabase
+          .from('sections')
+          .delete()
+          .eq('id', `__SYS_DRAFT__${auditId}`);
+        if (error) throw error;
+      }
+      return NextResponse.json({ success: true });
     }
 
     return NextResponse.json({ success: false, message: 'Invalid action' }, { status: 400 });

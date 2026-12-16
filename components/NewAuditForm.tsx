@@ -206,6 +206,69 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
   }, [currentUser, initialDraft]);
 
   const [checkpointStates, setCheckpointStates] = useState<CheckpointState[]>([]);
+  // Track current draft ID so multiple Save Draft clicks update the same draft instead of creating duplicates
+  const [activeDraftId, setActiveDraftId] = useState<string>(initialDraft?.header?.auditId || '');
+  const [savingDraft, setSavingDraft] = useState<boolean>(false);
+  const [draftSaveNotice, setDraftSaveNotice] = useState<{ text: string; isCloud: boolean } | null>(null);
+
+  // Hydrate either a full CheckpointState or a slimmed cloud/offline draft item
+  const hydrateDraftState = useCallback(
+    (st: any, ckList: Checkpoint[]): CheckpointState => {
+      if (st?.checkpoint?.id && st?.component?.name && st?.checkpoint?.sectionId) {
+        return st as CheckpointState;
+      }
+      const stId = st?.checkpointId || st?.checkpoint?.id || '';
+      const stText = st?.checkpointText || st?.checkpoint?.checkpointText || '';
+      const stComp = st?.componentName || st?.component?.name || '';
+      const matchedCk = ckList.find(
+        (ck) =>
+          (stId && ck.id === stId) ||
+          (stText && ck.checkpointText === stText && (ck.componentName || '') === stComp)
+      );
+      return {
+        checkpoint:
+          matchedCk ||
+          st?.checkpoint ||
+          ({
+            id: stId,
+            sectionId: initialDraft?.header?.sectionId || '',
+            subSectionId: initialDraft?.header?.subSectionId || '',
+            lineId: initialDraft?.header?.lineId || '',
+            equipmentId: initialDraft?.header?.equipmentId || '',
+            componentId: '',
+            componentName: stComp || 'Engineering Component',
+            checkpointText: stText,
+            standardParameter: '',
+            parameterType: 'Visual',
+            applicableLines: 'ALL',
+            criticality: 'Minor',
+            isCritical: false,
+            active: true,
+          } as unknown as Checkpoint),
+        component: matchedCk
+          ? {
+              name: matchedCk.componentName || stComp || 'Engineering Component',
+              referencePhotoUrl: matchedCk.componentReferencePhotoUrl,
+              functionOfComponent: matchedCk.functionOfComponent,
+              whatImpactIfThisPartGetsFail: matchedCk.whatImpactIfThisPartGetsFail,
+              functionOfPart: matchedCk.functionOfPart,
+              partFailureType: matchedCk.partFailureType,
+              impactOfFailure: matchedCk.impactOfFailure,
+              recommendedAction: matchedCk.recommendedAction,
+            }
+          : st?.component || { name: stComp || 'Engineering Component' },
+        status: st?.status || ('' as any),
+        actualValue: st?.actualValue || '',
+        observationNotes: st?.observationNotes || '',
+        recommendedAction: st?.recommendedAction || matchedCk?.recommendedAction || '',
+        assignedDept: st?.assignedDept !== undefined ? st.assignedDept : '',
+        assignedTo: st?.assignedTo !== undefined ? st.assignedTo : '',
+        photoUrl: st?.photoUrl || undefined,
+      };
+    },
+    [initialDraft]
+  );
+
   // Synchronous ref for instant per-checkpoint persistence across sub-section switches
   const evaluatedMapRef = useRef<Map<string, CheckpointState>>(new Map());
 
@@ -213,7 +276,9 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
   const [evaluatedMap, setEvaluatedMap] = useState<Map<string, CheckpointState>>(() => {
     const initialMap = new Map<string, CheckpointState>();
     if (initialDraft?.states && Array.isArray(initialDraft.states)) {
-      initialDraft.states.forEach((st: CheckpointState) => {
+      const localCks = typeof window !== 'undefined' ? StorageEngine.getCheckpoints() : [];
+      initialDraft.states.forEach((rawSt: any) => {
+        const st = hydrateDraftState(rawSt, localCks);
         if (st.checkpoint?.id) {
           initialMap.set(st.checkpoint.id, st);
           evaluatedMapRef.current.set(st.checkpoint.id, st);
@@ -227,16 +292,34 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
   });
 
   useEffect(() => {
-    if (initialDraft?.states && Array.isArray(initialDraft.states)) {
-      initialDraft.states.forEach((st: CheckpointState) => {
-        if (st.checkpoint?.id) {
-          evaluatedMapRef.current.set(st.checkpoint.id, st);
-        }
-        const key = `${st.checkpoint?.checkpointText || ''}:::${st.component?.name || ''}`;
-        evaluatedMapRef.current.set(key, st);
-      });
+    if (initialDraft?.header?.auditId) {
+      setActiveDraftId(initialDraft.header.auditId);
     }
-  }, [initialDraft]);
+    if (initialDraft?.states && Array.isArray(initialDraft.states)) {
+      let changed = false;
+      initialDraft.states.forEach((rawSt: any) => {
+        const st = hydrateDraftState(rawSt, allCheckpoints);
+        const key = `${st.checkpoint?.checkpointText || ''}:::${st.component?.name || ''}`;
+        const existingById = st.checkpoint?.id ? evaluatedMapRef.current.get(st.checkpoint.id) : undefined;
+        const existingByKey = evaluatedMapRef.current.get(key);
+        const existing = existingById || existingByKey;
+        // Hydrate missing entries or upgrade stub entries once allCheckpoints loads without overwriting edits
+        if (!existing || (!existing.checkpoint?.sectionId && st.checkpoint?.sectionId)) {
+          const merged = existing
+            ? { ...existing, checkpoint: st.checkpoint, component: st.component }
+            : st;
+          if (merged.checkpoint?.id) {
+            evaluatedMapRef.current.set(merged.checkpoint.id, merged);
+          }
+          evaluatedMapRef.current.set(key, merged);
+          changed = true;
+        }
+      });
+      if (changed) {
+        setEvaluatedMap(new Map(evaluatedMapRef.current));
+      }
+    }
+  }, [initialDraft, allCheckpoints, hydrateDraftState]);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [activePhotoUrl, setActivePhotoUrl] = useState<string | undefined>();
   const [lastSubmittedAudit, setLastSubmittedAudit] = useState<{
@@ -432,8 +515,9 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
         initialDraft?.states?.find(
           (s: any) =>
             s.checkpoint?.id === ck.id ||
-            (s.checkpoint?.checkpointText === ck.checkpointText &&
-              s.component?.name === ck.componentName)
+            s.checkpointId === ck.id ||
+            ((s.checkpoint?.checkpointText || s.checkpointText) === ck.checkpointText &&
+              (s.component?.name || s.componentName || '') === (ck.componentName || ''))
         );
 
       // Unselect FPR/Dept by default - do NOT force any department pre-selection
@@ -713,7 +797,7 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
     const naCount = allEvaluatedList.filter((s) => s.status === 'N/A').length;
 
     const compliance = total > 0 ? (okCount / total) * 100 : 100;
-    const hasCriticalNG = allEvaluatedList.some((s) => s.status === 'NG' && s.checkpoint.isCritical);
+    const hasCriticalNG = allEvaluatedList.some((s) => s.status === 'NG' && s.checkpoint?.isCritical);
 
     let overall: OverallStatusType = 'PASS';
     if (total === 0) {
@@ -737,44 +821,101 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
     };
   }, [allEvaluatedList, checkpointStates.length]);
 
-  const handleSaveDraft = () => {
+  const handleSaveDraft = async () => {
     if (!sectionId) {
       alert('Please select a Section to save a draft.');
       return;
     }
 
-    const selectedSecObj = sections.find((s) => s.id === sectionId);
-    const selectedSubSecObj = allSubSections.find((ss) => ss.id === subSectionId);
+    setSavingDraft(true);
+    setDraftSaveNotice(null);
+    try {
+      const selectedSecObj = sections.find((s) => s.id === sectionId);
+      const selectedSubSecObj = allSubSections.find((ss) => ss.id === subSectionId);
 
-    // Merge all evaluated states from across all sub-sections + current checkpointStates
-    const allStatesMap = new Map<string, CheckpointState>();
-    evaluatedMap.forEach((val, key) => {
-      const uniqueKey = val.checkpoint?.id || key;
-      allStatesMap.set(uniqueKey, val);
-    });
-    checkpointStates.forEach((cs) => {
-      const uniqueKey = cs.checkpoint?.id || `${cs.checkpoint?.checkpointText}:::${cs.component?.name}`;
-      allStatesMap.set(uniqueKey, cs);
-    });
-    const allCombinedStates = Array.from(allStatesMap.values());
+      // Merge all evaluated/edited states from across all sub-sections + current checkpointStates
+      const allStatesMap = new Map<string, CheckpointState>();
+      evaluatedMapRef.current.forEach((val, key) => {
+        const uniqueKey = val.checkpoint?.id || `${val.checkpoint?.checkpointText || ''}:::${val.component?.name || ''}` || key;
+        allStatesMap.set(uniqueKey, val);
+      });
+      evaluatedMap.forEach((val, key) => {
+        const uniqueKey = val.checkpoint?.id || `${val.checkpoint?.checkpointText || ''}:::${val.component?.name || ''}` || key;
+        allStatesMap.set(uniqueKey, val);
+      });
+      checkpointStates.forEach((cs) => {
+        const uniqueKey = cs.checkpoint?.id || `${cs.checkpoint?.checkpointText || ''}:::${cs.component?.name || ''}`;
+        allStatesMap.set(uniqueKey, cs);
+      });
 
-    const draftId = initialDraft?.header?.auditId || `DRAFT-${Date.now()}`;
-    const draftHeader: Partial<AuditHeader> = {
-      auditId: draftId,
-      date: auditDate,
-      time: auditTime,
-      sectionId,
-      sectionName: selectedSecObj?.name || sectionId,
-      subSectionId,
-      subSectionName: subSectionId === 'ALL' ? 'All Sub-Sections' : (selectedSubSecObj?.name || subSectionId),
-      lineId,
-      equipmentId,
-      auditorName: auditorName.trim() || 'Auditor (Draft)',
-      isDraft: true,
-    };
+      const editedStates = Array.from(allStatesMap.values()).filter(
+        (cs) =>
+          (cs.status && cs.status !== ('' as any)) ||
+          Boolean(cs.actualValue?.trim()) ||
+          Boolean(cs.observationNotes?.trim()) ||
+          Boolean(cs.photoUrl)
+      );
 
-    StorageEngine.saveDraft({ header: draftHeader, states: allCombinedStates });
-    alert(`Audit draft saved! ${allCombinedStates.length} checkpoints (${allEvaluatedList.length} evaluated) preserved across all sub-sections. You can resume anytime from the Drafts tab.`);
+      const draftId = activeDraftId || initialDraft?.header?.auditId || `DRAFT-${Date.now()}`;
+      const draftHeader: Partial<AuditHeader> = {
+        auditId: draftId,
+        date: auditDate,
+        time: auditTime,
+        sectionId,
+        sectionName: selectedSecObj?.name || sectionId,
+        subSectionId,
+        subSectionName: subSectionId === 'ALL' ? 'All Sub-Sections' : (selectedSubSecObj?.name || subSectionId),
+        lineId,
+        equipmentId,
+        auditorName: auditorName.trim() || 'Auditor (Draft)',
+        isDraft: true,
+      };
+
+      const res = await SupabaseBackendClient.saveDraft({
+        header: draftHeader,
+        states: editedStates,
+      });
+
+      setActiveDraftId(draftId);
+
+      // Update local state with any uploaded cloud photo URLs to keep memory light
+      if (res.draft?.states) {
+        const urlByKey = new Map<string, string>();
+        res.draft.states.forEach((st: any) => {
+          if (st.photoUrl) {
+            if (st.checkpointId) urlByKey.set(st.checkpointId, st.photoUrl);
+            urlByKey.set(`${st.checkpointText || ''}:::${st.componentName || ''}`, st.photoUrl);
+          }
+        });
+        if (urlByKey.size > 0) {
+          evaluatedMapRef.current.forEach((val, k) => {
+            const uploaded =
+              urlByKey.get(val.checkpoint?.id || '') ||
+              urlByKey.get(`${val.checkpoint?.checkpointText || ''}:::${val.component?.name || ''}`);
+            if (uploaded && uploaded !== val.photoUrl) {
+              evaluatedMapRef.current.set(k, { ...val, photoUrl: uploaded });
+            }
+          });
+          setEvaluatedMap(new Map(evaluatedMapRef.current));
+        }
+      }
+
+      const evaluatedCount = editedStates.filter((s) => s.status && s.status !== ('' as any)).length;
+      if (res.cloudSaved) {
+        const msg = `Draft saved to Cloud & Offline (${evaluatedCount} evaluated).`;
+        setDraftSaveNotice({ text: msg, isCloud: true });
+        alert(`Audit draft saved to Cloud & Offline!\n\nDraft ID: ${draftId}\n${evaluatedCount} evaluated checkpoint(s) preserved across all sub-sections. You can resume anytime from the Drafts tab — even on another device.`);
+      } else {
+        const msg = `Draft saved locally offline (${evaluatedCount} evaluated).`;
+        setDraftSaveNotice({ text: msg, isCloud: false });
+        alert(`Audit draft saved locally on this device (${evaluatedCount} evaluated).\n\nNote: Cloud sync was unavailable, so keep this browser until online sync completes.`);
+      }
+    } catch (err) {
+      console.error('[Save Draft Error]:', err);
+      alert('Failed to save draft. Please try again.');
+    } finally {
+      setSavingDraft(false);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -972,9 +1113,13 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
     // ── STEP 1: Save locally FIRST — instant, never fails ────────────────────
     StorageEngine.saveAudit(header, results, actions);
 
-    // Delete resumed draft if exists
-    if (initialDraft?.header?.auditId) {
-      StorageEngine.deleteDraft(initialDraft.header.auditId);
+    // Delete resumed/saved draft if exists (both local & cloud)
+    const draftIdToDelete = activeDraftId || initialDraft?.header?.auditId;
+    if (draftIdToDelete) {
+      StorageEngine.deleteDraft(draftIdToDelete);
+      SupabaseBackendClient.deleteDraft(draftIdToDelete).catch((err) =>
+        console.warn('[Submit] Draft cloud cleanup notice:', err)
+      );
     }
 
     // ── STEP 2: Show success screen IMMEDIATELY (no waiting for network) ─────
@@ -1739,14 +1884,26 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
               </div>
             </div>
 
-            <div className="flex items-center space-x-3">
+            <div className="flex flex-wrap items-center gap-3">
+              {draftSaveNotice && (
+                <span
+                  className={`text-[11px] font-bold px-2.5 py-1 rounded-lg border ${
+                    draftSaveNotice.isCloud
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-amber-50 text-amber-700 border-amber-200'
+                  }`}
+                >
+                  {draftSaveNotice.text}
+                </span>
+              )}
               <button
                 type="button"
                 onClick={handleSaveDraft}
-                className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold text-xs transition border border-slate-200 flex items-center space-x-1.5"
+                disabled={savingDraft || submitting}
+                className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold text-xs transition border border-slate-200 flex items-center space-x-1.5 disabled:opacity-50"
               >
-                <Save className="w-4 h-4 text-indigo-600" />
-                <span>Save Draft</span>
+                <Save className={`w-4 h-4 text-indigo-600 ${savingDraft ? 'animate-pulse' : ''}`} />
+                <span>{savingDraft ? 'Saving Draft...' : 'Save Draft'}</span>
               </button>
 
               <button

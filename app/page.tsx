@@ -126,6 +126,7 @@ export default function Home() {
           {activeTab === 'new-audit' && (
             isAuditorOrAdmin ? (
               <NewAuditForm
+                key={activeDraft?.header?.auditId || 'new-audit-form'}
                 initialDraft={activeDraft}
                 currentUser={currentUser}
                 onNavigate={setActiveTab}

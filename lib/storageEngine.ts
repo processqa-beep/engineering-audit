@@ -525,16 +525,39 @@ export class StorageEngine {
   public static getDrafts(): { header: Partial<AuditHeader>; states: any[] }[] {
     return getItem(STORAGE_KEYS.DRAFTS, []);
   }
-  public static saveDraft(draft: { header: Partial<AuditHeader>; states: any[] }): void {
+  public static saveDraft(draft: { header: Partial<AuditHeader>; states: any[] }): { header: Partial<AuditHeader>; states: any[] } {
     const drafts = this.getDrafts();
     const draftId = draft.header.auditId || `DRAFT-${Date.now()}`;
-    draft.header.auditId = draftId;
-    const filtered = drafts.filter((d) => d.header.auditId !== draftId);
-    setItem(STORAGE_KEYS.DRAFTS, [draft, ...filtered]);
+    const cleanHeader = { ...draft.header, auditId: draftId, isDraft: true, updatedAt: new Date().toISOString() };
+
+    // Slim each state to avoid localStorage QuotaExceededError from embedded SOP reference photos
+    const slimStates = (draft.states || [])
+      .filter(
+        (st: any) =>
+          st &&
+          (st.status || st.actualValue || st.observationNotes || st.assignedDept || st.assignedTo || st.photoUrl)
+      )
+      .map((st: any) => ({
+        checkpointId: st.checkpointId || st.checkpoint?.id || '',
+        checkpointText: st.checkpointText || st.checkpoint?.checkpointText || '',
+        componentName: st.componentName || st.component?.name || st.checkpoint?.componentName || '',
+        status: st.status || '',
+        actualValue: st.actualValue || '',
+        observationNotes: st.observationNotes || '',
+        recommendedAction: st.recommendedAction || '',
+        assignedDept: st.assignedDept || '',
+        assignedTo: st.assignedTo || '',
+        photoUrl: st.photoUrl || undefined,
+      }));
+
+    const cleanDraft = { header: cleanHeader, states: slimStates };
+    const filtered = drafts.filter((d) => d.header?.auditId !== draftId);
+    setItem(STORAGE_KEYS.DRAFTS, [cleanDraft, ...filtered]);
+    return cleanDraft;
   }
   public static deleteDraft(draftId: string): void {
     const drafts = this.getDrafts();
-    setItem(STORAGE_KEYS.DRAFTS, drafts.filter((d) => d.header.auditId !== draftId));
+    setItem(STORAGE_KEYS.DRAFTS, drafts.filter((d) => d.header?.auditId !== draftId));
   }
 
   // ── AUTHENTICATION & LOGIN SESSION ───────────────────────────────────────
