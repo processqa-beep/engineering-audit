@@ -367,6 +367,9 @@ function buildDepartmentHtml(deptDisplayName: string, actions: any[]): string {
           <td style="padding: 8px 6px; border-bottom: 1px solid #e2e8f0; vertical-align: top; font-size: 10.5px; color: #334155; font-weight: 600;">
             ${act.auditDate}
           </td>
+          <td style="padding: 8px 6px; border-bottom: 1px solid #e2e8f0; vertical-align: top; font-size: 10.5px; color: #1e293b; font-weight: 600;">
+            ${act.auditorName || '-'}
+          </td>
           <td style="padding: 8px 6px; border-bottom: 1px solid #e2e8f0; vertical-align: top;">
             <strong style="color: #0f172a; font-size: 11px; display: block;">${act.lineName || '-'}</strong>
             <span style="font-size: 9.5px; color: #64748b;">${act.sectionName || '-'}</span>
@@ -437,11 +440,12 @@ function buildDepartmentHtml(deptDisplayName: string, actions: any[]): string {
         <thead>
           <tr>
             <th style="width: 8%; padding: 8px 6px;">Date of Audit</th>
-            <th style="width: 9%; padding: 8px 6px;">Line / Area</th>
-            <th style="width: 9%; padding: 8px 6px;">Sub-Section</th>
-            <th style="width: 24%; padding: 8px 6px;">Component &amp; Checkpoint</th>
-            <th style="width: 20%; padding: 8px 6px;">Observation Finding</th>
-            <th style="width: 13%; padding: 8px 6px;">Assigned FPR</th>
+            <th style="width: 9%; padding: 8px 6px;">Auditor</th>
+            <th style="width: 8%; padding: 8px 6px;">Line / Area</th>
+            <th style="width: 8%; padding: 8px 6px;">Sub-Section</th>
+            <th style="width: 22%; padding: 8px 6px;">Component &amp; Checkpoint</th>
+            <th style="width: 18%; padding: 8px 6px;">Observation Finding</th>
+            <th style="width: 10%; padding: 8px 6px;">Assigned FPR</th>
             <th style="width: 6%; padding: 8px 6px; text-align: center;">Priority</th>
             <th style="width: 7%; padding: 8px 6px; text-align: center;">Status / TCD</th>
             <th style="width: 4%; padding: 8px 6px; text-align: center;">Aging</th>
@@ -643,13 +647,46 @@ async function handleCronTrigger(req: NextRequest, source: 'cron' | 'manual') {
       }
     }
 
-    // 2. Filter for non-closed points (Open, In Progress, Pending Verification, Overdue)
+    // 2. Fetch live FPR Matrix & Audits (for Auditor Names & Audit Dates) from Supabase
+    let liveFprMatrix: any[] = AUTHENTIC_FPR_MATRIX;
+    const auditInfoMap = new Map<string, { auditorName: string; date: string }>();
+    try {
+      const [fprRes, audRes] = await Promise.all([
+        supabase.from('fpr_matrix').select('*').eq('active', true),
+        supabase.from('audits').select('audit_id, auditor_name, date'),
+      ]);
+
+      if (!fprRes.error && fprRes.data && fprRes.data.length > 0) {
+        liveFprMatrix = fprRes.data.map((f: any) => ({
+          department: f.department,
+          sectionId: f.section_id || 'ALL',
+          lineId: f.line_id || 'ALL',
+          fprName: f.fpr_name,
+          fprEmail: f.fpr_email,
+          hodName: f.hod_name,
+          hodEmail: f.hod_email,
+        }));
+      }
+
+      if (!audRes.error && audRes.data) {
+        audRes.data.forEach((aud: any) => {
+          if (aud.audit_id) {
+            auditInfoMap.set(aud.audit_id, {
+              auditorName: aud.auditor_name || '-',
+              date: aud.date || '',
+            });
+          }
+        });
+      }
+    } catch (_) {}
+
+    // 2b. Filter for non-closed points (Open, In Progress, Pending Verification, Overdue)
     const openActions = actions.filter((a) => {
       const s = (a.status || 'Open').toLowerCase().trim();
       return s !== 'closed' && s !== 'done';
     });
 
-    // 3. Process actions: calculate days open, unpack CAPA, map to Matrix FPR, sort by severity and aging
+    // 3. Process actions: calculate days open, unpack CAPA, map to live FPR Matrix, attach Auditor Name
     const processedActions = openActions.map((a) => {
       const capa = unpackClosureRemark(a.closure_remark || a.closureRemark);
       const targetDate = capa.targetClosureDate || a.target_closure_date || a.targetClosureDate || a.target_date || a.targetDate;
@@ -662,20 +699,27 @@ async function handleCronTrigger(req: NextRequest, source: 'cron' | 'manual') {
       }
 
       const dept = a.responsible_department || a.responsibleDepartment || a.department || 'Maintenance';
-      const auditDate = formatAuditDate(a.audit_date || a.auditDate || a.created_at || a.createdAt);
+      const auditId = a.audit_id || a.auditId;
+      const auditInfo = auditInfoMap.get(auditId);
+      const auditDate = formatAuditDate(a.audit_date || a.auditDate || auditInfo?.date || a.created_at || a.createdAt);
+      const auditorName = a.auditor_name || a.auditorName || a.auditor || auditInfo?.auditorName || '-';
+      const matchedFpr = lookupAuthenticFpr(dept, a.section_id || a.sectionId, a.line_id || a.lineId, liveFprMatrix);
 
       return {
         ...a,
         actionId: a.action_id || a.actionId || a.id,
-        auditId: a.audit_id || a.auditId,
+        auditId,
         auditDate,
+        auditorName,
+        sectionId: a.section_id || a.sectionId || '',
+        lineId: a.line_id || a.lineId || '',
         lineName: a.line_name || a.lineName || a.lineId || '-',
         sectionName: a.section_name || a.sectionName || a.sectionId || '-',
         subSectionName: a.sub_section_name || a.subSectionName || a.subSectionId || '-',
         componentName: a.component_name || a.componentName || '-',
         checkpointText: a.checkpoint_text || a.checkpointText || '-',
         observation: a.observation || '-',
-        responsiblePerson: a.responsible_person || a.responsiblePerson || 'General FPR',
+        responsiblePerson: matchedFpr?.fprName || a.responsible_person || a.responsiblePerson || 'General FPR',
         responsibleDepartment: dept,
         assignedEmail: a.assigned_email || a.assignedEmail || '',
         ccEmail: a.cc_email || a.ccEmail || '',
@@ -707,26 +751,6 @@ async function handleCronTrigger(req: NextRequest, source: 'cron' | 'manual') {
       tls: { rejectUnauthorized: false },
     });
 
-    // 4.5 Load live FPR Matrix from Supabase (with fallback to default authentic matrix)
-    let liveFprMatrix: any[] = AUTHENTIC_FPR_MATRIX;
-    try {
-      const { data: fprRows, error: fprErr } = await supabase
-        .from('fpr_matrix')
-        .select('*')
-        .eq('active', true);
-      if (!fprErr && fprRows && fprRows.length > 0) {
-        liveFprMatrix = fprRows.map((f: any) => ({
-          department: f.department,
-          sectionId: f.section_id || 'ALL',
-          lineId: f.line_id || 'ALL',
-          fprName: f.fpr_name,
-          fprEmail: f.fpr_email,
-          hodName: f.hod_name,
-          hodEmail: f.hod_email,
-        }));
-      }
-    } catch (_) {}
-
     // 5. Group actions by department
     const groups: Record<string, { rawName: string; items: any[] }> = {};
     processedActions.forEach((act) => {
@@ -742,7 +766,7 @@ async function handleCronTrigger(req: NextRequest, source: 'cron' | 'manual') {
 
     const dispatchedResults = [];
 
-    // 6. Send individual department emails
+    // 6. Send individual department emails strictly as per live FPR Matrix
     for (const [key, { rawName, items }] of Object.entries(groups)) {
       const displayName = PLANT_DEPT_CONFIG[key]?.displayName || rawName;
 
@@ -750,7 +774,6 @@ async function handleCronTrigger(req: NextRequest, source: 'cron' | 'manual') {
       const ccSet = new Set<string>(CORE_FOUR_RECIPIENTS);
 
       items.forEach((it) => {
-        // Look up against live FPR Responsibility Matrix for this section/line
         const matchedFpr = lookupAuthenticFpr(it.responsibleDepartment || rawName, it.sectionId, it.lineId, liveFprMatrix);
         if (matchedFpr) {
           (matchedFpr.fprEmail || '')
@@ -764,19 +787,19 @@ async function handleCronTrigger(req: NextRequest, source: 'cron' | 'manual') {
             .map((s: string) => s.trim().toLowerCase())
             .filter(Boolean)
             .forEach((e: string) => ccSet.add(e));
+        } else {
+          (it.assignedEmail || '')
+            .split(',')
+            .map((s: string) => s.trim().toLowerCase())
+            .filter(Boolean)
+            .forEach((e: string) => toSet.add(e));
+
+          (it.ccEmail || '')
+            .split(',')
+            .map((s: string) => s.trim().toLowerCase())
+            .filter(Boolean)
+            .forEach((e: string) => ccSet.add(e));
         }
-
-        (it.assignedEmail || '')
-          .split(',')
-          .map((s: string) => s.trim().toLowerCase())
-          .filter(Boolean)
-          .forEach((e: string) => toSet.add(e));
-
-        (it.ccEmail || '')
-          .split(',')
-          .map((s: string) => s.trim().toLowerCase())
-          .filter(Boolean)
-          .forEach((e: string) => ccSet.add(e));
       });
 
       CORE_FOUR_RECIPIENTS.forEach((e) => ccSet.add(e.toLowerCase()));
