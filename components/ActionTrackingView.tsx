@@ -36,6 +36,7 @@ import {
 } from 'lucide-react';
 import { StorageEngine } from '../lib/storageEngine';
 import { SupabaseBackendClient } from '../lib/supabaseBackend';
+import { DEFAULT_DIGEST_CONFIG, DigestScheduleConfig } from '../lib/digestConfig';
 import { ActionItem, ActionStatus, AuthUser } from '../lib/types';
 import { EngineeringClosureHelpModal } from './EngineeringClosureHelpModal';
 
@@ -158,20 +159,16 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
   const [sendingDigest, setSendingDigest] = useState<boolean>(false);
   const [digestSuccessMsg, setDigestSuccessMsg] = useState<string | null>(null);
   const [showHelpGuide, setShowHelpGuide] = useState<boolean>(false);
+  const [digestConfig, setDigestConfig] = useState<DigestScheduleConfig>({ ...DEFAULT_DIGEST_CONFIG });
 
   const handleSendDigestNow = async () => {
+    const coreListText = (digestConfig.coreCcEmails || []).map((e) => `• ${e}`).join('\n');
+    const escListText = (digestConfig.escalationCcEmails || []).map((e) => `• ${e}`).join('\n');
     const ok = window.confirm(
-      'Send 7-Day Open Points Governance Digest Emails?\n\n' +
+      `Send ${digestConfig.frequencyDays}-Day Open Points Governance Digest Emails?\n\n` +
       'Emails will be dispatched to each respective department FPR with their HOD in CC.\n\n' +
-      'Included in CC of each mail:\n' +
-      '• Chhayank Dave (chhayank.dave@borosil.com)\n' +
-      '• Hiren Dodiya (hiren.dodiya@borosil.com)\n' +
-      '• Purvesh Kapadiya (purvesh.kapadiya@borosil.com)\n' +
-      '• Mehul Chikhaliya (mehul.chikhaliya@borosil.com)\n' +
-      '• Abhik Panigrahi (abhik.panigrahi@borosil.com)\n\n' +
-      'Escalation CC (when any point is open ≥ 15 days):\n' +
-      '• Ajay Singh (ajay.singh@borosil.com)\n' +
-      '• Melwyn Moses (melwyn.moses@borosil.com)'
+      `Included in CC of each mail:\n${coreListText}\n\n` +
+      `Escalation CC (when any point is open ≥ ${digestConfig.escalationDays} days):\n${escListText || '• None'}`
     );
     if (!ok) return;
 
@@ -223,7 +220,8 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
         SupabaseBackendClient.fetchActions(),
         SupabaseBackendClient.fetchAuditResults(),
         SupabaseBackendClient.fetchCheckpoints(),
-      ]).then(([actRes, resRes, ckRes]) => {
+        SupabaseBackendClient.fetchDigestConfig(),
+      ]).then(([actRes, resRes, ckRes, cfgRes]) => {
         if (actRes.status === 'fulfilled' && actRes.value && actRes.value.length > 0) {
           setActions(actRes.value);
         }
@@ -232,6 +230,9 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
         }
         if (ckRes.status === 'fulfilled' && ckRes.value && ckRes.value.length > 0) {
           setCheckpoints(ckRes.value);
+        }
+        if (cfgRes.status === 'fulfilled' && cfgRes.value?.config) {
+          setDigestConfig(cfgRes.value.config);
         }
         setLastSyncedTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
       });
@@ -558,10 +559,10 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
               onClick={handleSendDigestNow}
               disabled={sendingDigest}
               className="flex items-center space-x-1.5 px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold transition shadow-xs cursor-pointer shrink-0 disabled:opacity-60"
-              title="Send 7-Day Open Points Infographic Digest email immediately to Mehul, Chhayank, Hiren, Purvesh, Abhik & Team"
+              title={`Send ${digestConfig.frequencyDays}-Day Open Points Infographic Digest email immediately`}
             >
               <Mail className={`w-3.5 h-3.5 text-rose-600 ${sendingDigest ? 'animate-bounce' : ''}`} />
-              <span>{sendingDigest ? 'Sending Digest...' : '7-Day Digest Email'}</span>
+              <span>{sendingDigest ? 'Sending Digest...' : `${digestConfig.frequencyDays}-Day Digest Email`}</span>
             </button>
           )}
 

@@ -159,7 +159,7 @@ export default function Home() {
             ) : <DashboardView onNavigate={setActiveTab} currentUser={currentUser} />
           )}
           {activeTab === 'settings' && (
-            currentUser.role === 'Admin' ? <SettingsView /> : <DashboardView onNavigate={setActiveTab} currentUser={currentUser} />
+            currentUser.role === 'Admin' ? <SettingsView currentUser={currentUser} /> : <DashboardView onNavigate={setActiveTab} currentUser={currentUser} />
           )}
           {activeTab === 'about' && <AboutView />}
         </main>

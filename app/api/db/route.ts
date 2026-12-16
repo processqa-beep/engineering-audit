@@ -1,6 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { initialFprMatrix } from '@/lib/demoData';
+import {
+  DEFAULT_DIGEST_CONFIG,
+  DIGEST_CONFIG_ROW_ID,
+  DIGEST_LOCK_ROW_ID,
+  DigestScheduleConfig,
+  isPortalOwner,
+  parseEmailListInput,
+} from '@/lib/digestConfig';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -338,6 +346,31 @@ export async function GET(req: NextRequest) {
         .order('created_at', { ascending: false });
       if (error) throw error;
       return NextResponse.json({ success: true, data });
+    }
+
+    // 9. FETCH DIGEST SCHEDULE & ESCALATION CONFIG
+    if (action === 'fetchDigestConfig') {
+      const [cfgRes, lockRes] = await Promise.all([
+        supabase.from('sections').select('description, updated_at').eq('id', DIGEST_CONFIG_ROW_ID).maybeSingle(),
+        supabase.from('sections').select('description, updated_at').eq('id', DIGEST_LOCK_ROW_ID).maybeSingle(),
+      ]);
+
+      let config: DigestScheduleConfig = { ...DEFAULT_DIGEST_CONFIG };
+      if (cfgRes.data?.description) {
+        try {
+          const parsed = JSON.parse(cfgRes.data.description);
+          config = { ...DEFAULT_DIGEST_CONFIG, ...parsed };
+        } catch (_) {}
+      }
+
+      let lock: any = {};
+      if (lockRes.data?.description) {
+        try {
+          lock = JSON.parse(lockRes.data.description);
+        } catch (_) {}
+      }
+
+      return NextResponse.json({ success: true, config, lock });
     }
 
     return NextResponse.json({ success: false, message: 'Invalid action' }, { status: 400 });
@@ -1003,6 +1036,47 @@ export async function POST(req: NextRequest) {
       } catch (_) {}
 
       return NextResponse.json({ success: true, message: 'Plant structure saved to cloud database' });
+    }
+
+    // 9. SAVE DIGEST SCHEDULE & ESCALATION CONFIG (OWNER ONLY)
+    if (action === 'SAVE_DIGEST_CONFIG') {
+      const { requesterEmail, config } = payload || {};
+      if (!isPortalOwner(requesterEmail)) {
+        return NextResponse.json(
+          {
+            success: false,
+            message: 'Access Denied: Only the Portal Owner (mehul.chikhaliya@borosil.com) can modify Digest & Escalation settings.',
+          },
+          { status: 403 }
+        );
+      }
+
+      const freq = Math.min(90, Math.max(1, Number(config?.frequencyDays) || DEFAULT_DIGEST_CONFIG.frequencyDays));
+      const escDays = Math.min(180, Math.max(1, Number(config?.escalationDays) || DEFAULT_DIGEST_CONFIG.escalationDays));
+      const coreCcEmails = parseEmailListInput(config?.coreCcEmails);
+      const escalationCcEmails = parseEmailListInput(config?.escalationCcEmails);
+
+      const cleanConfig: DigestScheduleConfig = {
+        enabled: config?.enabled !== false,
+        frequencyDays: freq,
+        escalationDays: escDays,
+        coreCcEmails: coreCcEmails.length > 0 ? coreCcEmails : DEFAULT_DIGEST_CONFIG.coreCcEmails,
+        escalationCcEmails,
+        sendTimeIstLabel: config?.sendTimeIstLabel || DEFAULT_DIGEST_CONFIG.sendTimeIstLabel,
+        updatedAt: new Date().toISOString(),
+        updatedBy: requesterEmail.trim().toLowerCase(),
+      };
+
+      const { error } = await supabase.from('sections').upsert({
+        id: DIGEST_CONFIG_ROW_ID,
+        name: 'System Digest Schedule Config',
+        description: JSON.stringify(cleanConfig),
+        active: false, // Hidden system record
+        updated_at: cleanConfig.updatedAt,
+      });
+
+      if (error) throw error;
+      return NextResponse.json({ success: true, config: cleanConfig, message: 'Digest & escalation settings saved.' });
     }
 
     return NextResponse.json({ success: false, message: 'Invalid action' }, { status: 400 });

@@ -11,6 +11,7 @@ import {
   Equipment,
 } from './types';
 import { StorageEngine } from './storageEngine';
+import { DEFAULT_DIGEST_CONFIG, DigestLockInfo, DigestScheduleConfig } from './digestConfig';
 
 function unpackClosureRemark(rawRemark: string | null | undefined): {
   closureRemark: string;
@@ -892,6 +893,52 @@ export class SupabaseBackendClient {
     } catch (err) {
       console.warn('[Server Proxy Save Plant Structure Notice]:', err);
       return false;
+    }
+  }
+
+  // ── 10. DIGEST SCHEDULE & ESCALATION SETTINGS VIA SERVER PROXY ─────────────
+  public static async fetchDigestConfig(): Promise<{
+    config: DigestScheduleConfig;
+    lock: DigestLockInfo;
+  }> {
+    try {
+      const res = await fetch(`/api/db?action=fetchDigestConfig&_t=${Date.now()}`, {
+        cache: 'no-store',
+      });
+      const json = await res.json();
+      if (res.ok && json.success && json.config) {
+        return {
+          config: { ...DEFAULT_DIGEST_CONFIG, ...json.config },
+          lock: json.lock || {},
+        };
+      }
+    } catch (err) {
+      console.warn('[Fetch Digest Config Notice]:', err);
+    }
+    return { config: { ...DEFAULT_DIGEST_CONFIG }, lock: {} };
+  }
+
+  public static async saveDigestConfig(
+    config: DigestScheduleConfig,
+    requesterEmail: string
+  ): Promise<{ success: boolean; message: string; config?: DigestScheduleConfig }> {
+    try {
+      const res = await fetch('/api/db', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'SAVE_DIGEST_CONFIG',
+          payload: { config, requesterEmail },
+        }),
+      });
+      const json = await res.json();
+      return {
+        success: Boolean(json.success),
+        message: json.message || (json.success ? 'Saved' : 'Save failed'),
+        config: json.config,
+      };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Network error' };
     }
   }
 }

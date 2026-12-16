@@ -1,6 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import nodemailer from 'nodemailer';
 import { createClient } from '@supabase/supabase-js';
+import {
+  DEFAULT_DIGEST_CONFIG,
+  DIGEST_CONFIG_ROW_ID,
+  DIGEST_LOCK_ROW_ID,
+  DigestLockInfo,
+  DigestScheduleConfig,
+} from '@/lib/digestConfig';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -13,20 +20,8 @@ const supabase = createClient(supabaseUrl, supabaseKey, {
   auth: { persistSession: false },
 });
 
-// Core governance stakeholders required in CC of EACH open points mail
-const CORE_RECIPIENTS = [
-  'chhayank.dave@borosil.com',
-  'hiren.dodiya@borosil.com',
-  'purvesh.kapadiya@borosil.com',
-  'mehul.chikhaliya@borosil.com',
-  'abhik.panigrahi@borosil.com',
-];
-
-// Escalation recipients added when any point is not closed within 15 days
-const ESCALATION_15D_RECIPIENTS = [
-  'ajay.singh@borosil.com',
-  'melwyn.moses@borosil.com',
-];
+const CORE_RECIPIENTS = DEFAULT_DIGEST_CONFIG.coreCcEmails;
+const ESCALATION_15D_RECIPIENTS = DEFAULT_DIGEST_CONFIG.escalationCcEmails;
 
 // Authentic Plant FPR Responsibility Matrix
 const AUTHENTIC_FPR_MATRIX = [
@@ -492,16 +487,10 @@ function buildDepartmentHtml(deptDisplayName: string, actions: any[]): string {
   `;
 }
 
-const DIGEST_LOCK_ID = '__SYS_DIGEST_LOCK__';
-const MIN_AUTOMATED_GAP_MS = 6 * 24 * 60 * 60 * 1000; // 6 days safety floor enforcing 7-day weekly cycles
+const DIGEST_LOCK_ID = DIGEST_LOCK_ROW_ID;
 const MANUAL_COOLDOWN_MS = 2 * 60 * 1000; // Prevent accidental double-click sends within 2 minutes
 
-interface DigestLockState {
-  lastSentAt?: string;
-  periodKey?: string;
-  inFlightUntil?: string | null;
-  lastSource?: string;
-}
+type DigestLockState = DigestLockInfo;
 
 function getIstPeriodKey(date = new Date()): string {
   const ist = new Date(date.getTime() + 5.5 * 60 * 60 * 1000);
@@ -509,6 +498,26 @@ function getIstPeriodKey(date = new Date()): string {
   const month = String(ist.getUTCMonth() + 1).padStart(2, '0');
   const day = String(ist.getUTCDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
+}
+
+function getIstDateMidnightMs(date: Date): number {
+  const ist = new Date(date.getTime() + 5.5 * 60 * 60 * 1000);
+  return Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate());
+}
+
+async function readDigestConfig(): Promise<DigestScheduleConfig> {
+  try {
+    const { data, error } = await supabase
+      .from('sections')
+      .select('description')
+      .eq('id', DIGEST_CONFIG_ROW_ID)
+      .maybeSingle();
+    if (error || !data?.description) return { ...DEFAULT_DIGEST_CONFIG };
+    const parsed = JSON.parse(data.description);
+    return { ...DEFAULT_DIGEST_CONFIG, ...parsed };
+  } catch {
+    return { ...DEFAULT_DIGEST_CONFIG };
+  }
 }
 
 async function readDigestLock(): Promise<DigestLockState> {
@@ -560,7 +569,8 @@ async function handleCronTrigger(req: NextRequest, source: 'cron' | 'manual') {
   try {
     const now = new Date();
     const currentPeriodKey = getIstPeriodKey(now);
-    previousLock = await readDigestLock();
+    const [lockRes, digestConfig] = await Promise.all([readDigestLock(), readDigestConfig()]);
+    previousLock = lockRes;
 
     // Prevent concurrent in-flight execution (e.g., retry overlapping within 5 minutes)
     if (previousLock.inFlightUntil) {
@@ -575,7 +585,15 @@ async function handleCronTrigger(req: NextRequest, source: 'cron' | 'manual') {
     }
 
     if (source === 'cron') {
-      // Enforce 7-day cycle lock for automated triggers
+      if (!digestConfig.enabled) {
+        return NextResponse.json({
+          success: true,
+          skipped: true,
+          reason: 'Automated Open Points digest is paused in Owner Settings.',
+        });
+      }
+
+      // Enforce configured frequencyDays cycle lock for automated triggers
       if (previousLock.periodKey === currentPeriodKey) {
         return NextResponse.json({
           success: true,
@@ -585,12 +603,16 @@ async function handleCronTrigger(req: NextRequest, source: 'cron' | 'manual') {
         });
       }
       if (previousLock.lastSentAt) {
-        const elapsedMs = now.getTime() - new Date(previousLock.lastSentAt).getTime();
-        if (!isNaN(elapsedMs) && elapsedMs < MIN_AUTOMATED_GAP_MS) {
+        const lastDate = new Date(previousLock.lastSentAt);
+        const frequencyDays = Math.max(1, Number(digestConfig.frequencyDays) || 7);
+        const istDaysElapsed = Math.round(
+          (getIstDateMidnightMs(now) - getIstDateMidnightMs(lastDate)) / (24 * 60 * 60 * 1000)
+        );
+        if (!isNaN(istDaysElapsed) && istDaysElapsed < frequencyDays) {
           return NextResponse.json({
             success: true,
             skipped: true,
-            reason: `Last digest was sent less than 6 days ago (${previousLock.lastSentAt}). Enforcing 7-day gap.`,
+            reason: `Last digest was sent ${istDaysElapsed} day(s) ago (${previousLock.lastSentAt}). Next scheduled in ${frequencyDays - istDaysElapsed} day(s) (${frequencyDays}-day cycle).`,
             lastSentAt: previousLock.lastSentAt,
           });
         }
@@ -774,12 +796,22 @@ async function handleCronTrigger(req: NextRequest, source: 'cron' | 'manual') {
 
     const dispatchedResults = [];
 
+    const activeCoreCc =
+      digestConfig.coreCcEmails && digestConfig.coreCcEmails.length > 0
+        ? digestConfig.coreCcEmails
+        : CORE_RECIPIENTS;
+    const activeEscalationDays = Math.max(1, Number(digestConfig.escalationDays) || 15);
+    const activeEscalationCc =
+      digestConfig.escalationCcEmails && digestConfig.escalationCcEmails.length > 0
+        ? digestConfig.escalationCcEmails
+        : ESCALATION_15D_RECIPIENTS;
+
     // 6. Send individual department emails strictly as per live FPR Matrix
     for (const [key, { rawName, items }] of Object.entries(groups)) {
       const displayName = PLANT_DEPT_CONFIG[key]?.displayName || rawName;
 
       const toSet = new Set<string>();
-      const ccSet = new Set<string>(CORE_RECIPIENTS);
+      const ccSet = new Set<string>(activeCoreCc);
 
       items.forEach((it) => {
         const matchedFpr = lookupAuthenticFpr(it.responsibleDepartment || rawName, it.sectionId, it.lineId, liveFprMatrix);
@@ -810,12 +842,12 @@ async function handleCronTrigger(req: NextRequest, source: 'cron' | 'manual') {
         }
       });
 
-      CORE_RECIPIENTS.forEach((e) => ccSet.add(e.toLowerCase()));
+      activeCoreCc.forEach((e) => ccSet.add(e.toLowerCase()));
 
-      // Escalate to Ajay Singh & Melwyn Moses if any open point is >= 15 days old
-      const hasOver15Days = items.some((it) => Number(it.daysOpen || 0) >= 15);
+      // Escalate when any open point is >= configured escalationDays old
+      const hasOver15Days = items.some((it) => Number(it.daysOpen || 0) >= activeEscalationDays);
       if (hasOver15Days) {
-        ESCALATION_15D_RECIPIENTS.forEach((e) => ccSet.add(e.toLowerCase()));
+        activeEscalationCc.forEach((e) => ccSet.add(e.toLowerCase()));
       }
 
       toSet.forEach((e) => ccSet.delete(e));
