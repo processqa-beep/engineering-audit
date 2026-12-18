@@ -23,6 +23,11 @@ import {
   Image as ImageIcon,
   Save,
   RefreshCw,
+  Trash2,
+  X,
+  Columns3,
+  Smartphone,
+  Table as TableIcon,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { StorageEngine } from '../lib/storageEngine';
@@ -134,6 +139,18 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
   const [allFprMatrix, setAllFprMatrix] = useState<FprEntry[]>(() => StorageEngine.getFprMatrix());
   const [allEmployees, setAllEmployees] = useState<Employee[]>(() => StorageEngine.getEmployees());
   const [syncingCloud, setSyncingCloud] = useState<boolean>(false);
+
+  // Check-sheet column visibility ("Show Heads") & Mobile layout toggle
+  const [visibleColumns, setVisibleColumns] = useState({
+    specification: true,
+    criticality: true,
+    actualObservation: true,
+    assignDept: true,
+    recommendedAction: true,
+    remarksPhoto: true,
+  });
+  const [showColumnSelector, setShowColumnSelector] = useState<boolean>(false);
+  const [mobileViewMode, setMobileViewMode] = useState<'cards' | 'table'>('cards');
 
   // Reload plant structure whenever mounting or when section changes
   useEffect(() => {
@@ -656,6 +673,8 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
   const handlePhotoUpload = (index: number, e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    // Reset input value so user can re-upload the same file after deleting
+    e.target.value = '';
 
     const reader = new FileReader();
     reader.onload = (event) => {
@@ -691,6 +710,10 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
       img.src = rawDataUrl;
     };
     reader.readAsDataURL(file);
+  };
+
+  const handleRemovePhoto = (index: number) => {
+    updateCheckpointState(index, (item) => ({ ...item, photoUrl: undefined }));
   };
 
   const handleUploadComponentReferencePhoto = (
@@ -1493,6 +1516,136 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
             </div>
           </div>
 
+          {/* CHECK SHEET COLUMN HEADS & MOBILE VIEW CONTROLS */}
+          {groupedComponentSections.length > 0 && (
+            <div className="bg-white p-4 rounded-2xl border border-slate-200/90 shadow-md space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowColumnSelector((prev) => !prev)}
+                    className="px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-extrabold flex items-center space-x-1.5 transition cursor-pointer"
+                  >
+                    <Columns3 className="w-3.5 h-3.5 text-indigo-600" />
+                    <span>Show Column Heads</span>
+                    <span className="bg-white text-indigo-700 px-1.5 py-0.5 rounded-md text-[10px] font-black border border-indigo-100">
+                      {Object.values(visibleColumns).filter(Boolean).length}/6
+                    </span>
+                  </button>
+
+                  <span className="text-[11px] text-slate-500 font-semibold hidden sm:inline">
+                    Choose which column heads display in check sheet &amp; mobile view
+                  </span>
+                </div>
+
+                {/* Mobile View Mode Toggle */}
+                <div className="flex items-center space-x-1.5 md:hidden bg-slate-100 p-1 rounded-xl border border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setMobileViewMode('cards')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold flex items-center space-x-1 transition cursor-pointer ${
+                      mobileViewMode === 'cards'
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Smartphone className="w-3 h-3" />
+                    <span>Mobile Cards</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMobileViewMode('table')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold flex items-center space-x-1 transition cursor-pointer ${
+                      mobileViewMode === 'table'
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <TableIcon className="w-3 h-3" />
+                    <span>Table</span>
+                  </button>
+                </div>
+              </div>
+
+              {showColumnSelector && (
+                <div className="pt-2.5 border-t border-slate-100 space-y-2.5 animate-fade-in">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-extrabold text-slate-700 uppercase tracking-wider">
+                      Toggle Optional Check Sheet Column Heads (Sr., Audit Point &amp; Status Always Shown)
+                    </span>
+                    <div className="flex items-center space-x-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setVisibleColumns({
+                            specification: true,
+                            criticality: true,
+                            actualObservation: true,
+                            assignDept: true,
+                            recommendedAction: true,
+                            remarksPhoto: true,
+                          })
+                        }
+                        className="text-[10px] font-extrabold text-indigo-700 hover:underline cursor-pointer"
+                      >
+                        Show All Heads
+                      </button>
+                      <span className="text-slate-300">|</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setVisibleColumns({
+                            specification: false,
+                            criticality: false,
+                            actualObservation: true,
+                            assignDept: true,
+                            recommendedAction: false,
+                            remarksPhoto: true,
+                          })
+                        }
+                        className="text-[10px] font-extrabold text-slate-600 hover:underline cursor-pointer"
+                      >
+                        Mobile Compact
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    {(
+                      [
+                        { key: 'specification', label: 'Specification' },
+                        { key: 'criticality', label: 'Criticality' },
+                        { key: 'actualObservation', label: 'Actual Observation' },
+                        { key: 'assignDept', label: 'Assign Dept (FPR Auto)' },
+                        { key: 'recommendedAction', label: 'Recommended Action' },
+                        { key: 'remarksPhoto', label: 'Remarks & Photo' },
+                      ] as const
+                    ).map((col) => {
+                      const active = visibleColumns[col.key];
+                      return (
+                        <button
+                          key={col.key}
+                          type="button"
+                          onClick={() =>
+                            setVisibleColumns((prev) => ({ ...prev, [col.key]: !prev[col.key] }))
+                          }
+                          className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border flex items-center space-x-1.5 transition cursor-pointer ${
+                            active
+                              ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                              : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          <span>{active ? '✓' : '+'}</span>
+                          <span>{col.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* COMPONENT SECTIONS - Separate Rounded Cards */}
           {groupedComponentSections.length === 0 ? (
             <div className="bg-white p-8 rounded-3xl border border-slate-200/90 shadow-xl shadow-slate-300/40 text-center space-y-3">
@@ -1570,20 +1723,260 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
                     </div>
                   </div>
 
-                  {/* Component Table */}
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse">
+                  {/* Mobile Stacked Card View (shows every column head cleanly on phones) */}
+                  <div className={mobileViewMode === 'cards' ? 'block md:hidden divide-y divide-slate-200' : 'hidden'}>
+                    {group.items.map(({ state, originalIndex }, itemIdx) => {
+                      const ck = state.checkpoint;
+                      const isCritical = ck.isCritical || ck.criticality === 'Critical';
+                      const activeFprs = allFprMatrix.filter((f) => f.active);
+                      const activeEmps = allEmployees.filter((e) => e.active && e.status === 'Approved');
+                      const deptOptions = Array.from(
+                        new Set([
+                          ...activeFprs.map((f) => f.department),
+                          ...activeEmps.map((e) => e.department),
+                          'Maintenance', 'Instrumentation', 'Electrical',
+                          'Production', 'Quality', 'Utilities', 'EHS / Safety',
+                          'Process QA', 'Engineering',
+                        ].filter(Boolean))
+                      );
+                      const fprMatch = StorageEngine.lookupFpr(state.assignedDept, sectionId, lineId, allFprMatrix);
+
+                      return (
+                        <div
+                          key={`mob-${ck.id}-${itemIdx}`}
+                          className={`p-4 space-y-3 ${state.status === 'NG' ? 'bg-rose-50/40' : 'bg-white'}`}
+                        >
+                          {/* Row Head: Sr. + Audit Point + Criticality */}
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="space-y-1 flex-1 min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md">
+                                  Sr. #{ck.srNo || itemIdx + 1}
+                                </span>
+                                <span className="text-[10px] font-black uppercase tracking-wider text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md">
+                                  Audit Point
+                                </span>
+                                {visibleColumns.criticality && (
+                                  <span
+                                    className={`px-2 py-0.5 text-[10px] font-extrabold rounded-md ${
+                                      isCritical
+                                        ? 'bg-rose-100 text-rose-800 border border-rose-200'
+                                        : 'bg-amber-100 text-amber-800 border border-amber-200'
+                                    }`}
+                                  >
+                                    {ck.criticality || (isCritical ? 'Critical' : 'Medium')}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="font-bold text-slate-900 text-xs leading-snug pt-0.5">
+                                {ck.checkpointText}
+                              </div>
+                              {ck.functionOfPart && (
+                                <div className="text-[10px] text-slate-500">{ck.functionOfPart}</div>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Specification Head */}
+                          {visibleColumns.specification && (
+                            <div className="bg-slate-50 px-3 py-2 rounded-xl border border-slate-200/80">
+                              <span className="text-[9px] font-black uppercase tracking-wider text-slate-400 block">
+                                Specification
+                              </span>
+                              <span className="text-[11px] font-bold font-mono text-slate-800">
+                                {ck.standardParameter || 'N/A'} {ck.unit ? `(${ck.unit})` : ''}
+                              </span>
+                            </div>
+                          )}
+
+                          {/* Actual Observation & Status (2-col grid on phone) */}
+                          <div className={`grid gap-2.5 ${visibleColumns.actualObservation ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                            {visibleColumns.actualObservation && (
+                              <div>
+                                <span className="text-[9px] font-black uppercase tracking-wider text-slate-500 block mb-1">
+                                  Actual Observation
+                                </span>
+                                {isNumericCheckpoint(ck) ? (
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    placeholder={ck.unit ? `Value (${ck.unit})` : 'Enter value...'}
+                                    value={state.actualValue}
+                                    onChange={(e) => handleActualValueChange(originalIndex, e.target.value)}
+                                    className={`w-full border rounded-lg px-2.5 py-2 text-xs font-bold focus:bg-white focus:outline-none transition shadow-xs ${
+                                      state.status === 'OK'
+                                        ? 'bg-emerald-50/70 border-emerald-300 text-emerald-900'
+                                        : state.status === 'NG'
+                                        ? 'bg-rose-50/70 border-rose-300 text-rose-900'
+                                        : 'bg-slate-50 border-slate-300 text-slate-900'
+                                    }`}
+                                  />
+                                ) : (
+                                  <div className="py-1.5">
+                                    <span className="inline-flex text-[10px] text-slate-500 font-semibold italic bg-slate-50 border border-slate-200 px-2 py-1 rounded-md">
+                                      Visual / Standard
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            <div>
+                              <span className="text-[9px] font-black uppercase tracking-wider text-slate-500 block mb-1">
+                                Status
+                              </span>
+                              <select
+                                value={state.status || ''}
+                                onChange={(e) => handleStatusChange(originalIndex, e.target.value as StatusType)}
+                                className={`w-full px-2.5 py-2 rounded-lg text-xs font-extrabold focus:outline-none cursor-pointer transition shadow-xs ${
+                                  state.status === 'OK'
+                                    ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                    : state.status === 'NG'
+                                    ? 'bg-rose-100 text-rose-800 border border-rose-300'
+                                    : state.status === 'Observation'
+                                    ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                                    : state.status === 'N/A'
+                                    ? 'bg-slate-100 text-slate-700 border border-slate-300'
+                                    : 'bg-white text-slate-500 border border-dashed border-slate-300'
+                                }`}
+                              >
+                                <option value="">-- Status --</option>
+                                <option value="OK">✅ OK</option>
+                                <option value="NG">❌ NG</option>
+                                <option value="Observation">⚠️ Obs.</option>
+                                <option value="N/A">N/A</option>
+                              </select>
+                            </div>
+                          </div>
+
+                          {/* Assign Dept Head */}
+                          {visibleColumns.assignDept && (
+                            <div className="space-y-1">
+                              <span className="text-[9px] font-black uppercase tracking-wider text-slate-500 block">
+                                Assign Dept (FPR Auto)
+                              </span>
+                              <select
+                                value={state.assignedDept}
+                                onChange={(e) => handleAssignedDeptChange(originalIndex, e.target.value)}
+                                className="w-full bg-indigo-50 border border-indigo-200 rounded-lg px-2.5 py-2 text-xs font-bold text-indigo-900 focus:outline-none focus:border-indigo-500 shadow-xs"
+                              >
+                                <option value="">-- Select Dept --</option>
+                                {deptOptions.map((d) => (
+                                  <option key={d} value={d}>{d}</option>
+                                ))}
+                              </select>
+                              {state.assignedDept && (
+                                <div className="text-[10px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1">
+                                  FPR: <strong>{fprMatch?.fprName || `${state.assignedDept} Lead`}</strong>
+                                  {fprMatch?.hodName ? ` • CC: ${fprMatch.hodName}` : ''}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Recommended Action Head */}
+                          {visibleColumns.recommendedAction && (
+                            <div>
+                              <span className="text-[9px] font-black uppercase tracking-wider text-slate-500 block mb-1">
+                                Recommended Action
+                              </span>
+                              <textarea
+                                rows={2}
+                                placeholder="Recommended corrective action..."
+                                value={state.recommendedAction}
+                                onChange={(e) => handleRecommendedActionChange(originalIndex, e.target.value)}
+                                className="w-full bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 font-semibold focus:bg-white focus:border-indigo-500 focus:outline-none"
+                              />
+                            </div>
+                          )}
+
+                          {/* Remarks & Photo Head */}
+                          {visibleColumns.remarksPhoto && (
+                            <div className="space-y-1.5">
+                              <span className="text-[9px] font-black uppercase tracking-wider text-slate-500 block">
+                                Remarks &amp; Photo
+                              </span>
+                              <div className="flex items-center space-x-1.5">
+                                <input
+                                  type="text"
+                                  placeholder="Remark..."
+                                  value={state.observationNotes}
+                                  onChange={(e) => handleRemarksChange(originalIndex, e.target.value)}
+                                  className="flex-1 min-w-0 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2 text-xs text-slate-900 font-semibold focus:bg-white focus:border-indigo-500 focus:outline-none"
+                                />
+                                <label
+                                  className="p-2 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 cursor-pointer transition shrink-0"
+                                  title="Take Photo (Camera)"
+                                >
+                                  <Camera className="w-4 h-4" />
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    capture="environment"
+                                    onChange={(e) => handlePhotoUpload(originalIndex, e)}
+                                    className="hidden"
+                                  />
+                                </label>
+                                <label
+                                  className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 border border-slate-200 cursor-pointer transition shrink-0"
+                                  title="Choose from Gallery / Files"
+                                >
+                                  <ImageIcon className="w-4 h-4" />
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    onChange={(e) => handlePhotoUpload(originalIndex, e)}
+                                    className="hidden"
+                                  />
+                                </label>
+                              </div>
+                              {state.photoUrl && (
+                                <div className="flex items-center justify-between bg-indigo-50/60 border border-indigo-100 rounded-xl px-2.5 py-1.5">
+                                  <div className="flex items-center space-x-2">
+                                    <img
+                                      src={state.photoUrl}
+                                      alt="Photo"
+                                      onClick={() => setActivePhotoUrl(state.photoUrl)}
+                                      className="w-9 h-9 object-cover rounded-lg border border-slate-300 cursor-pointer shadow-xs"
+                                    />
+                                    <span className="text-[10px] text-indigo-700 font-bold">📎 Photo Attached</span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemovePhoto(originalIndex)}
+                                    className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-extrabold flex items-center space-x-1 transition cursor-pointer"
+                                    title="Delete attached photo"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                    <span>Delete</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Component Table (Desktop always + Mobile when Table mode selected) */}
+                  <div className={mobileViewMode === 'table' ? 'block overflow-x-auto' : 'hidden md:block overflow-x-auto'}>
+                    <table
+                      className={`w-full text-left border-collapse ${
+                        Object.values(visibleColumns).filter(Boolean).length >= 4 ? 'min-w-[860px]' : 'min-w-[540px]'
+                      }`}
+                    >
                       <thead>
                         <tr className="bg-slate-100/90 text-slate-700 font-extrabold text-xs uppercase tracking-wider border-b border-slate-200">
-                          <th className="px-3 py-3 w-10 text-center">Sr.</th>
-                          <th className="px-3 py-3">Audit Point</th>
-                          <th className="px-3 py-3 w-32">Specification</th>
-                          <th className="px-3 py-3 w-20 text-center">Criticality</th>
-                          <th className="px-3 py-3 w-32">Actual Observation</th>
-                          <th className="px-3 py-3 w-24 text-center">Status</th>
-                          <th className="px-3 py-3 w-44">Assign Dept (FPR Auto)</th>
-                          <th className="px-3 py-3 w-44">Recommended Action</th>
-                          <th className="px-3 py-3 w-32">Remarks &amp; Photo</th>
+                          <th className="px-3 py-3 w-10 text-center whitespace-nowrap">Sr.</th>
+                          <th className="px-3 py-3 whitespace-nowrap">Audit Point</th>
+                          {visibleColumns.specification && <th className="px-3 py-3 w-32 whitespace-nowrap">Specification</th>}
+                          {visibleColumns.criticality && <th className="px-3 py-3 w-20 text-center whitespace-nowrap">Criticality</th>}
+                          {visibleColumns.actualObservation && <th className="px-3 py-3 w-32 whitespace-nowrap">Actual Observation</th>}
+                          <th className="px-3 py-3 w-24 text-center whitespace-nowrap">Status</th>
+                          {visibleColumns.assignDept && <th className="px-3 py-3 w-44 whitespace-nowrap">Assign Dept (FPR Auto)</th>}
+                          {visibleColumns.recommendedAction && <th className="px-3 py-3 w-44 whitespace-nowrap">Recommended Action</th>}
+                          {visibleColumns.remarksPhoto && <th className="px-3 py-3 w-36 whitespace-nowrap">Remarks &amp; Photo</th>}
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 text-xs font-medium text-slate-800">
@@ -1664,55 +2057,61 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
                               </td>
 
                               {/* 3. Specification */}
-                              <td className="px-3 py-3 font-bold text-slate-700 font-mono text-[10px]">
-                                {ck.standardParameter || 'N/A'} {ck.unit ? `(${ck.unit})` : ''}
-                              </td>
+                              {visibleColumns.specification && (
+                                <td className="px-3 py-3 font-bold text-slate-700 font-mono text-[10px]">
+                                  {ck.standardParameter || 'N/A'} {ck.unit ? `(${ck.unit})` : ''}
+                                </td>
+                              )}
 
                               {/* 4. Criticality */}
-                              <td className="px-3 py-3 text-center">
-                                <span
-                                  className={`px-2 py-0.5 text-[10px] font-extrabold rounded-lg inline-block ${
-                                    isCritical
-                                      ? 'bg-rose-100 text-rose-800 border border-rose-200'
-                                      : 'bg-amber-100 text-amber-800 border border-amber-200'
-                                  }`}
-                                >
-                                  {ck.criticality || (isCritical ? 'Critical' : 'Medium')}
-                                </span>
-                              </td>
+                              {visibleColumns.criticality && (
+                                <td className="px-3 py-3 text-center">
+                                  <span
+                                    className={`px-2 py-0.5 text-[10px] font-extrabold rounded-lg inline-block ${
+                                      isCritical
+                                        ? 'bg-rose-100 text-rose-800 border border-rose-200'
+                                        : 'bg-amber-100 text-amber-800 border border-amber-200'
+                                    }`}
+                                  >
+                                    {ck.criticality || (isCritical ? 'Critical' : 'Medium')}
+                                  </span>
+                                </td>
+                              )}
 
                               {/* 5. Actual Observation / Input Value */}
-                              <td className="px-3 py-3">
-                                {isNumericCheckpoint(ck) ? (
-                                  <div className="space-y-1">
-                                    <input
-                                      type="number"
-                                      step="any"
-                                      placeholder={ck.unit ? `Value (${ck.unit})...` : 'Enter value...'}
-                                      value={state.actualValue}
-                                      onChange={(e) => handleActualValueChange(originalIndex, e.target.value)}
-                                      className={`w-full border rounded-lg px-2.5 py-1.5 text-xs font-bold focus:bg-white focus:outline-none transition shadow-xs ${
-                                        state.status === 'OK'
-                                          ? 'bg-emerald-50/70 border-emerald-300 text-emerald-900 focus:border-emerald-500'
-                                          : state.status === 'NG'
-                                          ? 'bg-rose-50/70 border-rose-300 text-rose-900 focus:border-rose-500'
-                                          : 'bg-slate-50 border-slate-300 text-slate-900 focus:border-indigo-500'
-                                      }`}
-                                    />
-                                    {ck.unit && (
-                                      <span className="text-[10px] text-slate-400 font-semibold block px-1">
-                                        Unit: {ck.unit}
+                              {visibleColumns.actualObservation && (
+                                <td className="px-3 py-3">
+                                  {isNumericCheckpoint(ck) ? (
+                                    <div className="space-y-1">
+                                      <input
+                                        type="number"
+                                        step="any"
+                                        placeholder={ck.unit ? `Value (${ck.unit})...` : 'Enter value...'}
+                                        value={state.actualValue}
+                                        onChange={(e) => handleActualValueChange(originalIndex, e.target.value)}
+                                        className={`w-full border rounded-lg px-2.5 py-1.5 text-xs font-bold focus:bg-white focus:outline-none transition shadow-xs ${
+                                          state.status === 'OK'
+                                            ? 'bg-emerald-50/70 border-emerald-300 text-emerald-900 focus:border-emerald-500'
+                                            : state.status === 'NG'
+                                            ? 'bg-rose-50/70 border-rose-300 text-rose-900 focus:border-rose-500'
+                                            : 'bg-slate-50 border-slate-300 text-slate-900 focus:border-indigo-500'
+                                        }`}
+                                      />
+                                      {ck.unit && (
+                                        <span className="text-[10px] text-slate-400 font-semibold block px-1">
+                                          Unit: {ck.unit}
+                                        </span>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <div className="py-1">
+                                      <span className="inline-flex items-center space-x-1 text-[11px] text-slate-400 font-semibold italic bg-slate-50 border border-slate-200/80 px-2 py-1 rounded-md">
+                                        <span>Visual / Standard</span>
                                       </span>
-                                    )}
-                                  </div>
-                                ) : (
-                                  <div className="py-1">
-                                    <span className="inline-flex items-center space-x-1 text-[11px] text-slate-400 font-semibold italic bg-slate-50 border border-slate-200/80 px-2 py-1 rounded-md">
-                                      <span>Visual / Standard</span>
-                                    </span>
-                                  </div>
-                                )}
-                              </td>
+                                    </div>
+                                  )}
+                                </td>
+                              )}
 
                               {/* 6. Status Selector */}
                               <td className="px-3 py-3 text-center">
@@ -1740,117 +2139,134 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
                               </td>
 
                               {/* 7. Assign Dept (Auto-bound FPR & HOD CC) */}
-                              <td className="px-3 py-3">
-                                <div className="space-y-1.5">
-                                  {/* Department Selector */}
-                                  <select
-                                    value={state.assignedDept}
-                                    onChange={(e) => handleAssignedDeptChange(originalIndex, e.target.value)}
-                                    className="w-full bg-indigo-50 border border-indigo-200 rounded-lg px-2 py-1.5 text-[10px] font-bold text-indigo-900 focus:outline-none focus:border-indigo-500 shadow-xs cursor-pointer"
-                                  >
-                                    <option value="">-- Select Dept --</option>
-                                    {deptOptions.map((d) => (
-                                      <option key={d} value={d}>
-                                        {d}
-                                      </option>
-                                    ))}
-                                  </select>
+                              {visibleColumns.assignDept && (
+                                <td className="px-3 py-3">
+                                  <div className="space-y-1.5">
+                                    {/* Department Selector */}
+                                    <select
+                                      value={state.assignedDept}
+                                      onChange={(e) => handleAssignedDeptChange(originalIndex, e.target.value)}
+                                      className="w-full bg-indigo-50 border border-indigo-200 rounded-lg px-2 py-1.5 text-[10px] font-bold text-indigo-900 focus:outline-none focus:border-indigo-500 shadow-xs cursor-pointer"
+                                    >
+                                      <option value="">-- Select Dept --</option>
+                                      {deptOptions.map((d) => (
+                                        <option key={d} value={d}>
+                                          {d}
+                                        </option>
+                                      ))}
+                                    </select>
 
-                                  {/* Auto-resolved FPR Lead & HOD CC from Matrix */}
-                                  {state.assignedDept ? (
-                                    fprMatch ? (
-                                      <div
-                                        className="bg-emerald-50/90 border border-emerald-200 text-emerald-900 rounded-lg p-1.5 text-[10px] space-y-0.5 shadow-xs"
-                                        title={`FPR: ${fprMatch.fprName} (${fprMatch.fprEmail})\nHOD CC: ${fprMatch.hodName} (${fprMatch.hodEmail})`}
-                                      >
-                                        <div className="flex items-center space-x-1 font-bold">
-                                          <User className="w-3 h-3 text-emerald-600 shrink-0" />
-                                          <span className="truncate">FPR: <strong>{fprMatch.fprName}</strong></span>
-                                        </div>
-                                        {fprMatch.hodName && (
-                                          <div className="flex items-center space-x-1 text-[9px] text-emerald-700 font-semibold truncate">
-                                            <span className="text-emerald-500 font-bold shrink-0">CC:</span>
-                                            <span className="truncate">{fprMatch.hodName}</span>
+                                    {/* Auto-resolved FPR Lead & HOD CC from Matrix */}
+                                    {state.assignedDept ? (
+                                      fprMatch ? (
+                                        <div
+                                          className="bg-emerald-50/90 border border-emerald-200 text-emerald-900 rounded-lg p-1.5 text-[10px] space-y-0.5 shadow-xs"
+                                          title={`FPR: ${fprMatch.fprName} (${fprMatch.fprEmail})\nHOD CC: ${fprMatch.hodName} (${fprMatch.hodEmail})`}
+                                        >
+                                          <div className="flex items-center space-x-1 font-bold">
+                                            <User className="w-3 h-3 text-emerald-600 shrink-0" />
+                                            <span className="truncate">FPR: <strong>{fprMatch.fprName}</strong></span>
                                           </div>
-                                        )}
-                                      </div>
+                                          {fprMatch.hodName && (
+                                            <div className="flex items-center space-x-1 text-[9px] text-emerald-700 font-semibold truncate">
+                                              <span className="text-emerald-500 font-bold shrink-0">CC:</span>
+                                              <span className="truncate">{fprMatch.hodName}</span>
+                                            </div>
+                                          )}
+                                        </div>
+                                      ) : (
+                                        <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-lg px-2 py-1 text-[9px] font-semibold flex items-center space-x-1">
+                                          <span>FPR: {state.assignedDept} Lead</span>
+                                        </div>
+                                      )
                                     ) : (
-                                      <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-lg px-2 py-1 text-[9px] font-semibold flex items-center space-x-1">
-                                        <span>FPR: {state.assignedDept} Lead</span>
+                                      <div className="text-[9px] text-slate-400 italic px-1">
+                                        Unassigned (Select Dept)
                                       </div>
-                                    )
-                                  ) : (
-                                    <div className="text-[9px] text-slate-400 italic px-1">
-                                      Unassigned (Select Dept)
-                                    </div>
-                                  )}
-                                </div>
-                              </td>
+                                    )}
+                                  </div>
+                                </td>
+                              )}
 
                               {/* 8. Recommended Action */}
-                              <td className="px-3 py-3">
-                                <textarea
-                                  rows={2}
-                                  placeholder="Recommended corrective action..."
-                                  value={state.recommendedAction}
-                                  onChange={(e) => handleRecommendedActionChange(originalIndex, e.target.value)}
-                                  className="w-full bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-[10px] text-slate-900 font-semibold focus:bg-white focus:border-indigo-500 focus:outline-none transition resize-none leading-snug"
-                                />
-                              </td>
-
-                              {/* 9. Remarks & Photo Upload (compact) */}
-                              <td className="px-3 py-3">
-                                <div className="flex items-center space-x-1.5">
-                                  <input
-                                    type="text"
-                                    placeholder="Remark..."
-                                    value={state.observationNotes}
-                                    onChange={(e) => handleRemarksChange(originalIndex, e.target.value)}
-                                    className="flex-1 min-w-0 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-[10px] text-slate-900 font-semibold focus:bg-white focus:border-indigo-500 focus:outline-none transition"
+                              {visibleColumns.recommendedAction && (
+                                <td className="px-3 py-3">
+                                  <textarea
+                                    rows={2}
+                                    placeholder="Recommended corrective action..."
+                                    value={state.recommendedAction}
+                                    onChange={(e) => handleRecommendedActionChange(originalIndex, e.target.value)}
+                                    className="w-full bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-[10px] text-slate-900 font-semibold focus:bg-white focus:border-indigo-500 focus:outline-none transition resize-none leading-snug"
                                   />
+                                </td>
+                              )}
 
-                                  {/* Camera Button */}
-                                  <label
-                                    className="p-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 cursor-pointer transition shrink-0"
-                                    title="Take Photo (Camera)"
-                                  >
-                                    <Camera className="w-3.5 h-3.5" />
+                              {/* 9. Remarks & Photo Upload (compact + Delete) */}
+                              {visibleColumns.remarksPhoto && (
+                                <td className="px-3 py-3">
+                                  <div className="flex items-center space-x-1.5">
                                     <input
-                                      type="file"
-                                      accept="image/*"
-                                      capture="environment"
-                                      onChange={(e) => handlePhotoUpload(originalIndex, e)}
-                                      className="hidden"
+                                      type="text"
+                                      placeholder="Remark..."
+                                      value={state.observationNotes}
+                                      onChange={(e) => handleRemarksChange(originalIndex, e.target.value)}
+                                      className="flex-1 min-w-0 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-[10px] text-slate-900 font-semibold focus:bg-white focus:border-indigo-500 focus:outline-none transition"
                                     />
-                                  </label>
 
-                                  {/* Gallery / File Picker Button */}
-                                  <label
-                                    className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 hover:text-indigo-600 border border-slate-200 cursor-pointer transition shrink-0"
-                                    title="Choose from Gallery / Files"
-                                  >
-                                    <ImageIcon className="w-3.5 h-3.5" />
-                                    <input
-                                      type="file"
-                                      accept="image/*"
-                                      onChange={(e) => handlePhotoUpload(originalIndex, e)}
-                                      className="hidden"
-                                    />
-                                  </label>
-                                </div>
+                                    {/* Camera Button */}
+                                    <label
+                                      className="p-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 cursor-pointer transition shrink-0"
+                                      title="Take Photo (Camera)"
+                                    >
+                                      <Camera className="w-3.5 h-3.5" />
+                                      <input
+                                        type="file"
+                                        accept="image/*"
+                                        capture="environment"
+                                        onChange={(e) => handlePhotoUpload(originalIndex, e)}
+                                        className="hidden"
+                                      />
+                                    </label>
 
-                                {state.photoUrl && (
-                                  <div className="flex items-center space-x-1.5 pt-1.5">
-                                    <img
-                                      src={state.photoUrl}
-                                      alt="Photo"
-                                      onClick={() => setActivePhotoUrl(state.photoUrl)}
-                                      className="w-8 h-8 object-cover rounded-lg border border-slate-300 cursor-pointer shadow-xs hover:scale-105 transition"
-                                    />
-                                    <span className="text-[9px] text-indigo-600 font-bold">📎 Photo Attached</span>
+                                    {/* Gallery / File Picker Button */}
+                                    <label
+                                      className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 hover:text-indigo-600 border border-slate-200 cursor-pointer transition shrink-0"
+                                      title="Choose from Gallery / Files"
+                                    >
+                                      <ImageIcon className="w-3.5 h-3.5" />
+                                      <input
+                                        type="file"
+                                        accept="image/*"
+                                        onChange={(e) => handlePhotoUpload(originalIndex, e)}
+                                        className="hidden"
+                                      />
+                                    </label>
                                   </div>
-                                )}
-                              </td>
+
+                                  {state.photoUrl && (
+                                    <div className="flex items-center justify-between gap-1.5 pt-1.5">
+                                      <div className="flex items-center space-x-1.5 min-w-0">
+                                        <img
+                                          src={state.photoUrl}
+                                          alt="Photo"
+                                          onClick={() => setActivePhotoUrl(state.photoUrl)}
+                                          className="w-8 h-8 object-cover rounded-lg border border-slate-300 cursor-pointer shadow-xs hover:scale-105 transition shrink-0"
+                                        />
+                                        <span className="text-[9px] text-indigo-600 font-bold truncate">📎 Attached</span>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleRemovePhoto(originalIndex)}
+                                        className="px-1.5 py-1 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[9px] font-extrabold flex items-center space-x-0.5 transition shrink-0 cursor-pointer"
+                                        title="Delete attached photo"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                        <span>Delete</span>
+                                      </button>
+                                    </div>
+                                  )}
+                                </td>
+                              )}
                             </tr>
                           );
                         })}

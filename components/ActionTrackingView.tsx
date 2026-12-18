@@ -37,7 +37,7 @@ import {
 import { StorageEngine } from '../lib/storageEngine';
 import { SupabaseBackendClient } from '../lib/supabaseBackend';
 import { DEFAULT_DIGEST_CONFIG, DigestScheduleConfig } from '../lib/digestConfig';
-import { ActionItem, ActionStatus, AuthUser } from '../lib/types';
+import { ActionItem, ActionStatus, AuthUser, FprEntry, Employee } from '../lib/types';
 import { EngineeringClosureHelpModal } from './EngineeringClosureHelpModal';
 
 interface ActionTrackingViewProps {
@@ -80,14 +80,34 @@ function sanitizeAction(
   }
 
   // 2. Lookup standard spec, actual value, potential impact, and photoUrl from audit results or master checkpoints
-  const cleanCpText = (cleaned.checkpointText || '').trim().toLowerCase();
-  const matchedRes = auditResults.find((r) => {
-    if (r.auditId !== cleaned.auditId) return false;
-    const rCpText = (r.checkpointText || '').trim().toLowerCase();
-    if (cleanCpText && rCpText && cleanCpText === rCpText) return true;
-    if (cleaned.checkpointText && r.checkpointId && cleaned.checkpointText.trim() === r.checkpointId.trim()) return true;
-    return false;
-  });
+  const norm = (s?: string | null) => (s || '').trim().toLowerCase();
+  const cleanCpText = norm(cleaned.checkpointText);
+  const cleanComp = norm(cleaned.componentName);
+  const cleanObs = norm(cleaned.observation);
+
+  let matchedRes: any = null;
+  let bestScore = -1;
+  for (const r of auditResults) {
+    if (r.auditId !== cleaned.auditId) continue;
+    const rCpText = norm(r.checkpointText);
+    const cpMatched =
+      (cleanCpText && rCpText && cleanCpText === rCpText) ||
+      (cleaned.checkpointText && r.checkpointId && cleaned.checkpointText.trim() === String(r.checkpointId).trim());
+    if (!cpMatched) continue;
+
+    let score = 4;
+    const rComp = norm(r.componentName);
+    const rObs = norm(r.observationNotes);
+    if (cleanComp && rComp && cleanComp === rComp) score += 8;
+    if (cleanObs && rObs && (cleanObs === rObs || cleanObs.includes(rObs) || rObs.includes(cleanObs))) score += 6;
+    if (r.status === 'NG') score += 2;
+    if (r.photoUrl) score += 3;
+
+    if (score > bestScore) {
+      bestScore = score;
+      matchedRes = r;
+    }
+  }
 
   const matchedCk = checkpoints.find((c) => {
     const cCpText = (c.checkpointText || '').trim().toLowerCase();
@@ -129,6 +149,8 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
   const [actions, setActions] = useState<ActionItem[]>(() => StorageEngine.getActions());
   const [auditResults, setAuditResults] = useState<any[]>(() => StorageEngine.getAuditResults());
   const [checkpoints, setCheckpoints] = useState<any[]>(() => StorageEngine.getCheckpoints());
+  const [fprMatrix, setFprMatrix] = useState<FprEntry[]>(() => StorageEngine.getFprMatrix());
+  const [employees, setEmployees] = useState<Employee[]>(() => StorageEngine.getEmployees());
 
   // Filter States
   const [activeSubTab, setActiveSubTab] = useState<'ALL' | 'Open' | 'In Progress' | 'Pending Verification' | 'Overdue' | 'Closed'>('ALL');
@@ -144,6 +166,11 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
 
   // Edit / Closure Modal State
   const [editingAction, setEditingAction] = useState<ActionItem | null>(null);
+  const [newDepartment, setNewDepartment] = useState<string>('');
+  const [newResponsiblePerson, setNewResponsiblePerson] = useState<string>('');
+  const [newAssignedEmail, setNewAssignedEmail] = useState<string>('');
+  const [newCcPerson, setNewCcPerson] = useState<string>('');
+  const [newCcEmail, setNewCcEmail] = useState<string>('');
   const [newStatus, setNewStatus] = useState<ActionStatus>('Open');
   const [newTcd, setNewTcd] = useState<string>('');
   const [newRootCause, setNewRootCause] = useState<string>('');
@@ -221,7 +248,9 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
         SupabaseBackendClient.fetchAuditResults(),
         SupabaseBackendClient.fetchCheckpoints(),
         SupabaseBackendClient.fetchDigestConfig(),
-      ]).then(([actRes, resRes, ckRes, cfgRes]) => {
+        SupabaseBackendClient.fetchFprMatrix(),
+        SupabaseBackendClient.fetchEmployees(),
+      ]).then(([actRes, resRes, ckRes, cfgRes, fprRes, empRes]) => {
         if (actRes.status === 'fulfilled' && actRes.value && actRes.value.length > 0) {
           setActions(actRes.value);
         }
@@ -233,6 +262,12 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
         }
         if (cfgRes.status === 'fulfilled' && cfgRes.value?.config) {
           setDigestConfig(cfgRes.value.config);
+        }
+        if (fprRes.status === 'fulfilled' && fprRes.value && fprRes.value.length > 0) {
+          setFprMatrix(fprRes.value);
+        }
+        if (empRes.status === 'fulfilled' && empRes.value && empRes.value.length > 0) {
+          setEmployees(empRes.value);
         }
         setLastSyncedTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
       });
@@ -273,6 +308,30 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
   }, [actions, auditResults, checkpoints]);
 
   const isAdmin = currentUser?.role === 'Admin' || currentUser?.role === 'QA';
+  const isStrictAdmin = currentUser?.role === 'Admin';
+
+  const allDepartmentOptions = useMemo(() => {
+    return Array.from(
+      new Set(
+        [
+          ...fprMatrix.filter((f) => f.active !== false).map((f) => f.department),
+          ...employees.filter((e) => e.active !== false).map((e) => e.department),
+          ...sanitizedActions.map((a) => a.responsibleDepartment),
+          'Maintenance',
+          'Instrumentation',
+          'Electrical',
+          'Production',
+          'Quality',
+          'Utilities',
+          'EHS / Safety',
+          'Process QA',
+          'Engineering',
+        ]
+          .map((d) => (d || '').trim())
+          .filter(Boolean)
+      )
+    );
+  }, [fprMatrix, employees, sanitizedActions]);
 
   // Check user edit permissions
   const canUserEditAction = (act: ActionItem): boolean => {
@@ -374,6 +433,11 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
 
   const handleOpenStatusModal = (act: ActionItem) => {
     setEditingAction(act);
+    setNewDepartment(act.responsibleDepartment || '');
+    setNewResponsiblePerson(act.responsiblePerson || '');
+    setNewAssignedEmail(act.assignedEmail || '');
+    setNewCcPerson(act.ccPerson || '');
+    setNewCcEmail(act.ccEmail || '');
     setNewStatus(act.status || 'Open');
     setNewTcd(act.targetClosureDate || act.targetDate || '');
     setNewRootCause(act.rootCause || '');
@@ -382,6 +446,40 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
     setNewRemarks(act.closureRemark || '');
     setNewClosurePhoto(act.closurePhotoUrl || '');
     setNewAdminRemarks(act.adminVerificationRemarks || '');
+  };
+
+  const handleDepartmentReassign = (dept: string) => {
+    setNewDepartment(dept);
+    if (!editingAction || !dept) return;
+
+    const fprMatch = StorageEngine.lookupFpr(
+      dept,
+      editingAction.sectionId || editingAction.sectionName || '',
+      editingAction.lineId || editingAction.lineName || '',
+      fprMatrix
+    );
+    const deptEmp = employees.find(
+      (e) =>
+        (e.department || '').toLowerCase().trim() === dept.toLowerCase().trim() &&
+        e.active !== false &&
+        e.status === 'Approved'
+    );
+    const deptHod = employees.find(
+      (e) =>
+        ((e.department || '').toLowerCase().trim() === dept.toLowerCase().trim() || e.role === 'Admin') &&
+        e.active !== false &&
+        e.status === 'Approved'
+    );
+
+    const nextPerson = fprMatch?.fprName || deptEmp?.name || `${dept} Team`;
+    const nextEmail = fprMatch?.fprEmail || deptEmp?.email || '';
+    const nextCcPerson = fprMatch?.hodName || deptHod?.name || editingAction.ccPerson || 'Process QA Admin';
+    const nextCcEmail = fprMatch?.hodEmail || deptHod?.email || editingAction.ccEmail || 'mehul.chikhaliya@borosil.com';
+
+    setNewResponsiblePerson(nextPerson);
+    setNewAssignedEmail(nextEmail);
+    setNewCcPerson(nextCcPerson);
+    setNewCcEmail(nextCcEmail);
   };
 
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -435,6 +533,14 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
       closurePhotoUrl: newClosurePhoto,
     };
 
+    if (isStrictAdmin && newDepartment.trim()) {
+      updates.responsibleDepartment = newDepartment.trim();
+      updates.responsiblePerson = newResponsiblePerson || editingAction.responsiblePerson;
+      updates.assignedEmail = newAssignedEmail !== undefined ? newAssignedEmail : editingAction.assignedEmail;
+      updates.ccPerson = newCcPerson || editingAction.ccPerson;
+      updates.ccEmail = newCcEmail !== undefined ? newCcEmail : editingAction.ccEmail;
+    }
+
     if (newStatus === 'Pending Verification') {
       updates.resolvedBy = editingAction.resolvedBy || currentUser?.name || 'Department Engineer';
       updates.resolvedDate = editingAction.resolvedDate || new Date().toISOString().substring(0, 10);
@@ -451,13 +557,28 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
       updates.adminVerificationRemarks = newAdminRemarks || 'Returned by Admin for re-work.';
     }
 
-    // Match audit & result for richer email notifications
+    // Match audit & result accurately for richer email notifications & photos
     const matchedAudit = StorageEngine.getAudits().find((a) => a.auditId === editingAction.auditId);
-    const matchedResult = StorageEngine.getAuditResults().find(
-      (r) =>
-        (r.auditId === editingAction.auditId && r.checkpointText === editingAction.checkpointText) ||
-        (r.auditId === editingAction.auditId && r.componentName === editingAction.componentName)
-    );
+    const norm = (s?: string | null) => (s || '').trim().toLowerCase();
+    const matchedResult =
+      auditResults.find(
+        (r) =>
+          r.auditId === editingAction.auditId &&
+          norm(r.componentName) === norm(editingAction.componentName) &&
+          norm(r.checkpointText) === norm(editingAction.checkpointText) &&
+          Boolean(r.photoUrl)
+      ) ||
+      auditResults.find(
+        (r) =>
+          r.auditId === editingAction.auditId &&
+          norm(r.componentName) === norm(editingAction.componentName) &&
+          norm(r.checkpointText) === norm(editingAction.checkpointText)
+      ) ||
+      auditResults.find(
+        (r) =>
+          r.auditId === editingAction.auditId &&
+          norm(r.checkpointText) === norm(editingAction.checkpointText)
+      );
 
     const emailPayloadAction: any = {
       ...editingAction,
@@ -476,14 +597,14 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
 
     const toList = Array.from(
       new Set(
-        [editingAction.assignedEmail, 'mehul.chikhaliya@borosil.com']
+        [updates.assignedEmail || editingAction.assignedEmail, 'mehul.chikhaliya@borosil.com']
           .filter(Boolean)
           .flatMap((c) => (c || '').split(',').map((x) => x.trim()).filter(Boolean))
       )
     );
     const ccList = Array.from(
       new Set(
-        [editingAction.ccEmail, editingAction.auditorEmail, 'process.qa@borosil.com']
+        [updates.ccEmail || editingAction.ccEmail, editingAction.auditorEmail, 'process.qa@borosil.com']
           .filter(Boolean)
           .flatMap((c) => (c || '').split(',').map((x) => x.trim()).filter(Boolean))
       )
@@ -894,10 +1015,20 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
                       {act.priority} Priority
                     </span>
 
-                    {act.responsibleDepartment && (
-                      <span className="bg-slate-100 text-slate-700 border border-slate-200 text-[10px] font-bold px-2.5 py-0.5 rounded-lg flex items-center space-x-1">
+                    {(act.responsibleDepartment || isStrictAdmin) && (
+                      <span className="bg-slate-100 text-slate-700 border border-slate-200 text-[10px] font-bold px-2.5 py-0.5 rounded-lg inline-flex items-center space-x-1.5">
                         <Building className="w-3 h-3 text-slate-400" />
-                        <span>{act.responsibleDepartment}</span>
+                        <span>{act.responsibleDepartment || 'Unassigned'}</span>
+                        {isStrictAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenStatusModal(act)}
+                            className="text-indigo-600 hover:text-indigo-800 underline font-extrabold ml-1 cursor-pointer"
+                            title="Admin: Modify assigned department"
+                          >
+                            Edit Dept
+                          </button>
+                        )}
                       </span>
                     )}
 
@@ -1420,6 +1551,48 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
                   </div>
                 )}
               </div>
+
+              {/* Admin Only: Modify Responsible Department & Auto-Resolve FPR */}
+              {isStrictAdmin && (
+                <div className="bg-indigo-50/70 p-3.5 rounded-2xl border border-indigo-200 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="text-indigo-950 font-extrabold flex items-center space-x-1.5">
+                      <Building className="w-3.5 h-3.5 text-indigo-600" />
+                      <span>Responsible Department (Admin Modify)</span>
+                    </label>
+                    <span className="text-[10px] font-bold text-indigo-700 bg-white px-2 py-0.5 rounded-md border border-indigo-100">
+                      Admin Control
+                    </span>
+                  </div>
+                  <select
+                    value={newDepartment}
+                    onChange={(e) => handleDepartmentReassign(e.target.value)}
+                    className="w-full bg-white border border-indigo-300 rounded-xl px-3 py-2 text-xs font-extrabold text-indigo-950 focus:outline-none focus:border-indigo-500 shadow-xs cursor-pointer"
+                  >
+                    <option value="">-- Select Department --</option>
+                    {allDepartmentOptions.map((dept) => (
+                      <option key={dept} value={dept}>
+                        {dept}
+                      </option>
+                    ))}
+                  </select>
+                  {newDepartment && (
+                    <div className="text-[11px] text-indigo-900 bg-white/90 px-3 py-2 rounded-xl border border-indigo-100 space-y-0.5">
+                      <div>
+                        <span className="text-slate-500 font-semibold">Auto FPR Lead: </span>
+                        <strong>{newResponsiblePerson || `${newDepartment} Team`}</strong>
+                        {newAssignedEmail ? ` (${newAssignedEmail})` : ''}
+                      </div>
+                      {newCcPerson && (
+                        <div className="text-[10px] text-slate-600">
+                          <span className="font-semibold">HOD CC: </span>
+                          {newCcPerson}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Status & TCD in 2 Columns */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

@@ -191,6 +191,88 @@ async function getPlantStructureFromSupabase(checkpointsData?: any[]) {
   return null;
 }
 
+// ── ACTION ENRICHMENT WITH AUDIT_RESULTS (PHOTOS, SPEC, ACTUAL VALUE) ───────
+async function enrichActionsWithAuditResults(actionsList: any[]): Promise<any[]> {
+  if (!actionsList || actionsList.length === 0) return actionsList || [];
+  try {
+    const uniqueAuditIds = Array.from(
+      new Set(actionsList.map((a: any) => a.audit_id).filter(Boolean))
+    ) as string[];
+    if (uniqueAuditIds.length === 0) return actionsList;
+
+    const allResRows: any[] = [];
+    // Query in chunks of 40 audit_ids so URL length and 1000-row cap never truncate results
+    for (let i = 0; i < uniqueAuditIds.length; i += 40) {
+      const chunk = uniqueAuditIds.slice(i, i + 40);
+      const { data: resRows } = await supabase
+        .from('audit_results')
+        .select(
+          'audit_id, component_name, checkpoint_text, status, observation_notes, photo_url, standard_parameter, actual_value'
+        )
+        .in('audit_id', chunk)
+        .limit(5000);
+      if (resRows && resRows.length > 0) {
+        allResRows.push(...resRows);
+      }
+    }
+
+    if (allResRows.length === 0) return actionsList;
+
+    const byAudit = new Map<string, any[]>();
+    allResRows.forEach((r: any) => {
+      const list = byAudit.get(r.audit_id) || [];
+      list.push(r);
+      byAudit.set(r.audit_id, list);
+    });
+
+    const norm = (v?: string | null) => (v || '').trim().toLowerCase();
+
+    return actionsList.map((act: any) => {
+      const candidates = byAudit.get(act.audit_id) || [];
+      if (candidates.length === 0) return act;
+
+      const aCp = norm(act.checkpoint_text);
+      const aComp = norm(act.component_name);
+      const aObs = norm(act.observation);
+
+      let best: any = null;
+      let bestScore = -1;
+
+      for (const r of candidates) {
+        const rCp = norm(r.checkpoint_text);
+        const rComp = norm(r.component_name);
+        const rObs = norm(r.observation_notes);
+        const cpMatched = Boolean(aCp && rCp && aCp === rCp);
+        const compMatched = Boolean(aComp && rComp && aComp === rComp);
+
+        if (!cpMatched) continue;
+
+        let score = 4; // checkpoint text match
+        if (compMatched) score += 8;
+        if (aObs && rObs && (aObs === rObs || aObs.includes(rObs) || rObs.includes(aObs))) score += 6;
+        if (r.status === 'NG') score += 2;
+        if (r.photo_url) score += 3;
+
+        if (score > bestScore) {
+          bestScore = score;
+          best = r;
+        }
+      }
+
+      if (!best) return act;
+      return {
+        ...act,
+        photo_url: act.photo_url || best.photo_url || null,
+        standard_parameter: act.standard_parameter || best.standard_parameter || undefined,
+        actual_value: act.actual_value || best.actual_value || undefined,
+      };
+    });
+  } catch (err) {
+    console.warn('[enrichActionsWithAuditResults notice]:', err);
+    return actionsList;
+  }
+}
+
 // ── GET HANDLER (Queries) ───────────────────────────────────────────────────
 export async function GET(req: NextRequest) {
   try {
@@ -213,7 +295,7 @@ export async function GET(req: NextRequest) {
         supabase.from('employees').select('*').order('created_at', { ascending: false }),
         supabase.from('fpr_matrix').select('*').eq('active', true),
         supabase.from('audits').select('*').order('date', { ascending: false }),
-        supabase.from('audit_results').select('*').order('timestamp', { ascending: false }).limit(200),
+        supabase.from('audit_results').select('*').order('timestamp', { ascending: false }).limit(2000),
         supabase.from('action_items').select('*').order('created_at', { ascending: false }),
       ]);
 
@@ -222,7 +304,8 @@ export async function GET(req: NextRequest) {
       const fprMatrix = fprRes.status === 'fulfilled' && fprRes.value.data ? fprRes.value.data : [];
       const audits = audRes.status === 'fulfilled' && audRes.value.data ? audRes.value.data : [];
       const auditResults = resRes.status === 'fulfilled' && resRes.value.data ? resRes.value.data : [];
-      const actions = actRes.status === 'fulfilled' && actRes.value.data ? actRes.value.data : [];
+      const rawActions = actRes.status === 'fulfilled' && actRes.value.data ? actRes.value.data : [];
+      const actions = await enrichActionsWithAuditResults(rawActions);
 
       const plantStructure = await getPlantStructureFromSupabase(checkpoints);
 
@@ -331,7 +414,7 @@ export async function GET(req: NextRequest) {
     // 7. FETCH AUDIT RESULTS
     if (action === 'fetchAuditResults') {
       const auditId = searchParams.get('auditId');
-      let query = supabase.from('audit_results').select('*').order('timestamp', { ascending: false });
+      let query = supabase.from('audit_results').select('*').order('timestamp', { ascending: false }).limit(5000);
       if (auditId) query = query.eq('audit_id', auditId);
       const { data, error } = await query;
       if (error) throw error;
@@ -345,7 +428,8 @@ export async function GET(req: NextRequest) {
         .select('*')
         .order('created_at', { ascending: false });
       if (error) throw error;
-      return NextResponse.json({ success: true, data });
+      const enriched = await enrichActionsWithAuditResults(data || []);
+      return NextResponse.json({ success: true, data: enriched });
     }
 
     // 9. FETCH DIGEST SCHEDULE & ESCALATION CONFIG
@@ -846,6 +930,21 @@ export async function POST(req: NextRequest) {
           closure_remark: packedRemark,
         };
         if (updates.status) updateData.status = updates.status;
+        if (updates.responsibleDepartment !== undefined) {
+          updateData.responsible_department = updates.responsibleDepartment;
+        }
+        if (updates.responsiblePerson !== undefined) {
+          updateData.responsible_person = updates.responsiblePerson;
+        }
+        if (updates.assignedEmail !== undefined) {
+          updateData.assigned_email = updates.assignedEmail;
+        }
+        if (updates.ccPerson !== undefined) {
+          updateData.cc_person = updates.ccPerson;
+        }
+        if (updates.ccEmail !== undefined) {
+          updateData.cc_email = updates.ccEmail;
+        }
         if (finalPhotoUrl !== undefined) {
           updateData.closure_photo_url = finalPhotoUrl;
         }
