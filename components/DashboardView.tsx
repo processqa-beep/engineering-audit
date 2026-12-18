@@ -25,6 +25,8 @@ import {
   Award,
   AlertCircle,
   ArrowUpDown,
+  Download,
+  FileSpreadsheet,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -46,6 +48,7 @@ import {
 } from 'recharts';
 import { StorageEngine } from '../lib/storageEngine';
 import { SupabaseBackendClient } from '../lib/supabaseBackend';
+import { generateDashboardExcelReport } from '../lib/excelGenerator';
 import { AuditHeader, AuditResult, ActionItem, AuthUser } from '../lib/types';
 
 interface DashboardViewProps {
@@ -72,6 +75,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate, curren
 
   // Table Tab State
   const [activeTableTab, setActiveTableTab] = useState<'lines' | 'auditors' | 'audits'>('lines');
+  const [exportingExcel, setExportingExcel] = useState<boolean>(false);
 
   const loadData = async () => {
     setAudits(StorageEngine.getAudits());
@@ -80,12 +84,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate, curren
 
     if (SupabaseBackendClient.isConfigured()) {
       try {
-        const [cloudAudits, cloudActions] = await Promise.all([
+        const [cloudAudits, cloudActions, cloudResults] = await Promise.all([
           SupabaseBackendClient.fetchAudits(),
           SupabaseBackendClient.fetchActions(),
+          SupabaseBackendClient.fetchAuditResults(),
         ]);
         if (cloudAudits) setAudits(cloudAudits);
         if (cloudActions) setActions(cloudActions);
+        if (cloudResults) setAuditResults(cloudResults);
       } catch (err) {
         console.warn('Dashboard cloud fetch notice:', err);
       }
@@ -359,6 +365,42 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate, curren
     setSearchQuery('');
   };
 
+  const handleDownloadDashboardExcel = async () => {
+    setExportingExcel(true);
+    try {
+      let latestResults = filteredResults;
+      if (SupabaseBackendClient.isConfigured() && auditResults.length === 0) {
+        const freshRes = await SupabaseBackendClient.fetchAuditResults();
+        if (freshRes && freshRes.length > 0) {
+          setAuditResults(freshRes);
+          latestResults = freshRes.filter((r) => filteredAuditIds.has(r.auditId));
+        }
+      }
+
+      generateDashboardExcelReport({
+        audits: filteredAudits,
+        results: latestResults,
+        actions: filteredActions,
+        exportedBy: currentUser?.name || currentUser?.email || 'Portal User',
+        filterSummary: {
+          timeHorizon,
+          startDate,
+          endDate,
+          section: selectedSection,
+          line: selectedLine,
+          auditor: selectedAuditor,
+          status: selectedStatus,
+          searchQuery,
+        },
+      });
+    } catch (err: any) {
+      console.error('[Dashboard Excel Export Error]:', err);
+      alert('Failed to generate Excel report: ' + (err?.message || 'Unknown error'));
+    } finally {
+      setExportingExcel(false);
+    }
+  };
+
   if (!isMounted) {
     return (
       <div className="p-12 flex items-center justify-center min-h-[400px]">
@@ -387,8 +429,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate, curren
           </div>
 
           {/* Quick Actions */}
-          {currentUser?.role !== 'Viewer' && currentUser?.role !== 'Engineering' && (
-            <div className="flex items-center space-x-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleDownloadDashboardExcel}
+              disabled={exportingExcel}
+              className="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 rounded-2xl font-extrabold text-xs shadow-md shadow-emerald-600/20 transition flex items-center space-x-1.5 cursor-pointer disabled:opacity-60"
+              title="Download full Excel workbook with Executive Summary, Department Open Points, Line/Section Breakdown, All Checked Points & Deviations"
+            >
+              {exportingExcel ? (
+                <RefreshCw className="w-4 h-4 animate-spin" />
+              ) : (
+                <FileSpreadsheet className="w-4 h-4" />
+              )}
+              <span>{exportingExcel ? 'Generating Excel...' : 'Download Full Excel'}</span>
+              <Download className="w-3.5 h-3.5 opacity-80" />
+            </button>
+
+            {currentUser?.role !== 'Viewer' && currentUser?.role !== 'Engineering' && (
               <button
                 onClick={() => onNavigate('new-audit')}
                 className="bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-2 rounded-2xl font-extrabold text-xs shadow-md shadow-indigo-500/20 transition flex items-center space-x-1.5 cursor-pointer"
@@ -396,8 +454,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate, curren
                 <PlusCircle className="w-4 h-4" />
                 <span>+ New Audit</span>
               </button>
-            </div>
-          )}
+            )}
+          </div>
         </div>
 
         {/* Time Horizon & Start/End Date Range */}
