@@ -47,6 +47,13 @@ const COL_ALIASES: Record<string, string> = {
   'applicable lines': 'applicableLines',
   'applicable line': 'applicableLines',
   lines: 'applicableLines',
+  department: 'department',
+  dept: 'department',
+  'resp dept': 'department',
+  'responsible dept': 'department',
+  'responsible department': 'department',
+  'assigned dept': 'department',
+  'assigned department': 'department',
   active: 'active',
   status: 'active',
 };
@@ -198,6 +205,7 @@ export async function parseCheckpointExcel(
     const unit = get('unit');
     const criticality = get('criticality') || 'Medium';
     const applicableLinesRaw = get('applicableLines');
+    const department = get('department');
     const activeRaw = get('active');
 
     const min = parseNum(minRaw);
@@ -230,6 +238,7 @@ export async function parseCheckpointExcel(
       maximum: max,
       unit: unit || undefined,
       applicableLines,
+      department: department || undefined,
       criticality: criticality || 'Medium',
       isCritical: (criticality || '').toLowerCase() === 'critical',
       active,
@@ -252,13 +261,14 @@ export async function parseCheckpointExcel(
     } else if (existingByKey.has(key)) {
       const existing = existingByKey.get(key)!;
       existingId = existing.id;
-      // Check if spec changed
+      // Check if spec, lines, or department changed
       const specChanged =
         existing.standardParameter !== partial.standardParameter ||
         existing.minimum !== partial.minimum ||
         existing.maximum !== partial.maximum ||
         existing.unit !== partial.unit ||
         existing.criticality !== partial.criticality ||
+        (existing.department || '') !== (partial.department || '') ||
         existing.active !== partial.active ||
         JSON.stringify(existing.applicableLines?.sort()) !==
           JSON.stringify(partial.applicableLines?.sort());

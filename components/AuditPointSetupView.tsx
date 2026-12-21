@@ -260,6 +260,38 @@ function CheckpointFormModal({
                 <option>Minor</option>
               </select>
             </div>
+            <div>
+              <label className="font-bold text-slate-700 block mb-1">Department (Auto-FPR)</label>
+              <select
+                value={form.department || ''}
+                onChange={(e) => set('department', e.target.value || undefined)}
+                className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-semibold focus:border-indigo-500 focus:outline-none"
+              >
+                <option value="">-- Select Dept (Optional) --</option>
+                {Array.from(
+                  new Set(
+                    [
+                      ...StorageEngine.getFprMatrix().filter((f) => f.active).map((f) => f.department),
+                      'Mechanical',
+                      'Maintenance',
+                      'Electrical',
+                      'Instrumentation',
+                      'Utilities',
+                      'Production',
+                      'Quality',
+                      'Process QA',
+                      'EHS / Safety',
+                      'Engineering',
+                      form.department || '',
+                    ].filter(Boolean)
+                  )
+                ).map((d) => (
+                  <option key={d} value={d}>
+                    {d}
+                  </option>
+                ))}
+              </select>
+            </div>
 
             {/* Component Reference SOP / Standard Photo */}
             <div className="sm:col-span-2 space-y-1.5 pt-2 border-t border-slate-100">
@@ -448,6 +480,7 @@ function ImportPreviewModal({
                 <th className="px-4 py-3 w-32">Specification</th>
                 <th className="px-4 py-3 w-20">Criticality</th>
                 <th className="px-4 py-3 w-40">Applicable Lines</th>
+                <th className="px-4 py-3 w-28">Department</th>
                 <th className="px-4 py-3 w-14 text-center">Active</th>
               </tr>
             </thead>
@@ -493,6 +526,9 @@ function ImportPreviewModal({
                   </td>
                   <td className="px-4 py-3 text-[11px] text-slate-600 font-semibold">
                     {row.raw.applicableLines?.join(', ') || 'ALL'}
+                  </td>
+                  <td className="px-4 py-3 text-[11px] font-bold text-indigo-700">
+                    {row.raw.department || '—'}
                   </td>
                   <td className="px-4 py-3 text-center">
                     {row.raw.active ? (
@@ -748,6 +784,7 @@ export const AuditPointSetupView: React.FC<AuditPointSetupViewProps> = ({ isAdmi
         unit: form.unit || '',
         applicableLines: form.applicableLines || ['ALL'],
         applicableSubSections: form.applicableSubSections || ['ALL'],
+        department: form.department?.trim() || undefined,
         criticality: form.criticality || 'Medium',
         isCritical: (form.criticality || '').toLowerCase() === 'critical',
         active: form.active !== false,
@@ -869,7 +906,8 @@ export const AuditPointSetupView: React.FC<AuditPointSetupViewProps> = ({ isAdmi
         ck.checkpointText?.toLowerCase().includes(q) ||
         ck.sectionName?.toLowerCase().includes(q) ||
         ck.subSectionName?.toLowerCase().includes(q) ||
-        ck.standardParameter?.toLowerCase().includes(q)
+        ck.standardParameter?.toLowerCase().includes(q) ||
+        ck.department?.toLowerCase().includes(q)
       )) return false;
       return true;
     });
@@ -1114,6 +1152,7 @@ export const AuditPointSetupView: React.FC<AuditPointSetupViewProps> = ({ isAdmi
                   <th className="px-4 py-3.5 w-14">Unit</th>
                   <th className="px-4 py-3.5 w-20 text-center">Criticality</th>
                   <th className="px-4 py-3.5 w-36">Applicable Lines</th>
+                  <th className="px-4 py-3.5 w-28">Department</th>
                   <th className="px-4 py-3.5 w-28 text-center">Actions</th>
                 </tr>
               </thead>
@@ -1159,6 +1198,15 @@ export const AuditPointSetupView: React.FC<AuditPointSetupViewProps> = ({ isAdmi
                         <span className="text-indigo-600 font-extrabold">ALL</span>
                       ) : (
                         ck.applicableLines?.join(', ')
+                      )}
+                    </td>
+                    <td className="px-4 py-3.5 text-[11px]">
+                      {ck.department ? (
+                        <span className="px-2.5 py-0.5 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 font-extrabold">
+                          {ck.department}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400 font-semibold">—</span>
                       )}
                     </td>
                     <td className="px-4 py-3.5 text-center">

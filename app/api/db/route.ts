@@ -273,6 +273,56 @@ async function enrichActionsWithAuditResults(actionsList: any[]): Promise<any[]>
   }
 }
 
+const CHECKPOINT_DEPTS_ROW_ID = '__SYS_CHECKPOINT_DEPTS__';
+
+async function loadCheckpointDeptMap(): Promise<Record<string, string>> {
+  try {
+    const { data } = await supabase
+      .from('sections')
+      .select('description')
+      .eq('id', CHECKPOINT_DEPTS_ROW_ID)
+      .maybeSingle();
+    if (data?.description) {
+      const parsed = JSON.parse(data.description);
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch (_) {}
+  return {};
+}
+
+async function mergeCheckpointDepartments(checkpoints: any[]): Promise<any[]> {
+  if (!checkpoints || checkpoints.length === 0) return checkpoints || [];
+  const deptMap = await loadCheckpointDeptMap();
+  return checkpoints.map((ck: any) => ({
+    ...ck,
+    department: ck.department || deptMap[ck.id] || undefined,
+  }));
+}
+
+async function saveCheckpointDepartments(
+  checkpoints: { id: string; department?: string }[],
+  mergeExisting = false
+): Promise<void> {
+  try {
+    const deptMap: Record<string, string> = mergeExisting ? await loadCheckpointDeptMap() : {};
+    checkpoints.forEach((c) => {
+      if (!c?.id) return;
+      const d = (c.department || '').trim();
+      if (d) deptMap[c.id] = d;
+      else if (mergeExisting) delete deptMap[c.id];
+    });
+    await supabase.from('sections').upsert({
+      id: CHECKPOINT_DEPTS_ROW_ID,
+      name: 'Checkpoint Departments Map',
+      description: JSON.stringify(deptMap),
+      active: false,
+      updated_at: new Date().toISOString(),
+    });
+  } catch (err) {
+    console.warn('[saveCheckpointDepartments notice]:', err);
+  }
+}
+
 // ── GET HANDLER (Queries) ───────────────────────────────────────────────────
 export async function GET(req: NextRequest) {
   try {
@@ -299,7 +349,8 @@ export async function GET(req: NextRequest) {
         supabase.from('action_items').select('*').order('created_at', { ascending: false }),
       ]);
 
-      const checkpoints = ckRes.status === 'fulfilled' && ckRes.value.data ? ckRes.value.data : [];
+      const rawCheckpoints = ckRes.status === 'fulfilled' && ckRes.value.data ? ckRes.value.data : [];
+      const checkpoints = await mergeCheckpointDepartments(rawCheckpoints);
       const employees = empRes.status === 'fulfilled' && empRes.value.data ? empRes.value.data : [];
       const fprMatrix = fprRes.status === 'fulfilled' && fprRes.value.data ? fprRes.value.data : [];
       const audits = audRes.status === 'fulfilled' && audRes.value.data ? audRes.value.data : [];
@@ -338,7 +389,8 @@ export async function GET(req: NextRequest) {
         .eq('active', true)
         .order('sr_no', { ascending: true });
       if (error) throw error;
-      return NextResponse.json({ success: true, data });
+      const enrichedCheckpoints = await mergeCheckpointDepartments(data || []);
+      return NextResponse.json({ success: true, data: enrichedCheckpoints });
     }
 
     // 4. FETCH EMPLOYEES
@@ -689,6 +741,7 @@ export async function POST(req: NextRequest) {
 
       const { error } = await supabase.from('checkpoints').upsert(rows);
       if (error) throw error;
+      await saveCheckpointDepartments(checkpoints, false);
       return NextResponse.json({ success: true, count: rows.length });
     }
 
@@ -729,6 +782,7 @@ export async function POST(req: NextRequest) {
       };
       const { error } = await supabase.from('checkpoints').upsert(row);
       if (error) throw error;
+      await saveCheckpointDepartments([{ id: c.id, department: c.department }], true);
       return NextResponse.json({ success: true, message: 'Checkpoint updated in Supabase' });
     }
 

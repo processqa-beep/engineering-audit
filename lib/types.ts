@@ -118,6 +118,9 @@ export interface Checkpoint {
   applicableLines: string[];
   applicableSubSections?: string[]; // e.g. ['M1', 'M2'] or ['ALL']
 
+  // Default Responsible Department (auto-captures FPR Lead & HOD CC on audit)
+  department?: string;
+
   // Classification
   criticality: string;     // 'Critical' | 'Major' | 'Minor' — open string so user can extend
   isCritical?: boolean;    // true if criticality === 'Critical'

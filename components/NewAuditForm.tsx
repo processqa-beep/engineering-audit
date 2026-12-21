@@ -151,6 +151,7 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
   });
   const [showColumnSelector, setShowColumnSelector] = useState<boolean>(false);
   const [mobileViewMode, setMobileViewMode] = useState<'cards' | 'table'>('cards');
+  const [autoCaptureSheetFpr, setAutoCaptureSheetFpr] = useState<boolean>(true);
 
   // Reload plant structure whenever mounting or when section changes
   useEffect(() => {
@@ -537,9 +538,30 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
               (s.component?.name || s.componentName || '') === (ck.componentName || ''))
         );
 
-      // Unselect FPR/Dept by default - do NOT force any department pre-selection
-      const defaultDept = savedItem?.assignedDept !== undefined ? savedItem.assignedDept : '';
-      const defaultPerson = savedItem?.assignedTo !== undefined ? savedItem.assignedTo : '';
+      // Auto-capture Department & FPR Lead from Audit Point Sheet when setting is enabled (unless already manually selected/saved)
+      const sheetDept = autoCaptureSheetFpr ? (ck.department || '').trim() : '';
+      const defaultDept =
+        savedItem?.assignedDept !== undefined && savedItem.assignedDept !== ''
+          ? savedItem.assignedDept
+          : sheetDept;
+
+      let defaultPerson =
+        savedItem?.assignedTo !== undefined && savedItem.assignedTo !== ''
+          ? savedItem.assignedTo
+          : '';
+
+      if (!defaultPerson && defaultDept) {
+        const fprSource = allFprMatrix.length > 0 ? allFprMatrix : StorageEngine.getFprMatrix();
+        const empSource = allEmployees.length > 0 ? allEmployees : StorageEngine.getEmployees();
+        const fprMatch = StorageEngine.lookupFpr(defaultDept, sectionId, lineId, fprSource);
+        const deptEmp = empSource.find(
+          (e) =>
+            (e.department || '').toLowerCase().trim() === defaultDept.toLowerCase().trim() &&
+            e.status === 'Approved' &&
+            e.active
+        );
+        defaultPerson = fprMatch?.fprName || deptEmp?.name || '';
+      }
 
       return {
         checkpoint: ck,
@@ -564,7 +586,7 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
     });
 
     setCheckpointStates(states);
-  }, [sectionId, subSectionId, lineId, allCheckpoints, sections, allLines]);
+  }, [sectionId, subSectionId, lineId, allCheckpoints, sections, allLines, autoCaptureSheetFpr, allFprMatrix, allEmployees]);
 
   // Group Checkpoints by Component for Separate Rounded Cards
   const groupedComponentSections = useMemo(() => {
@@ -1533,8 +1555,22 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
                     </span>
                   </button>
 
-                  <span className="text-[11px] text-slate-500 font-semibold hidden sm:inline">
-                    Choose which column heads display in check sheet &amp; mobile view
+                  <button
+                    type="button"
+                    onClick={() => setAutoCaptureSheetFpr((prev) => !prev)}
+                    className={`px-3 py-1.5 rounded-xl border text-xs font-extrabold flex items-center space-x-1.5 transition cursor-pointer ${
+                      autoCaptureSheetFpr
+                        ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200'
+                        : 'bg-slate-100 hover:bg-slate-200 text-slate-600 border-slate-200'
+                    }`}
+                    title="Automatically capture Department & FPR Lead defined in the Audit Point Setup Excel sheet"
+                  >
+                    <Sparkles className={`w-3.5 h-3.5 ${autoCaptureSheetFpr ? 'text-emerald-600' : 'text-slate-400'}`} />
+                    <span>Auto-FPR from Sheet: {autoCaptureSheetFpr ? 'ON' : 'OFF'}</span>
+                  </button>
+
+                  <span className="text-[11px] text-slate-500 font-semibold hidden lg:inline">
+                    Choose column heads &amp; auto-capture FPR from point setup
                   </span>
                 </div>
 
@@ -1734,7 +1770,9 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
                         new Set([
                           ...activeFprs.map((f) => f.department),
                           ...activeEmps.map((e) => e.department),
-                          'Maintenance', 'Instrumentation', 'Electrical',
+                          ck.department || '',
+                          state.assignedDept || '',
+                          'Mechanical', 'Maintenance', 'Instrumentation', 'Electrical',
                           'Production', 'Quality', 'Utilities', 'EHS / Safety',
                           'Process QA', 'Engineering',
                         ].filter(Boolean))
@@ -1987,12 +2025,14 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
                           const activeFprs = allFprMatrix.filter((f) => f.active);
                           const activeEmps = allEmployees.filter((e) => e.active && e.status === 'Approved');
 
-                          // Collect all departments from FPR Matrix + Employees + standard defaults
+                          // Collect all departments from FPR Matrix + Employees + checkpoint default + standard defaults
                           const deptOptions = Array.from(
                             new Set([
                               ...activeFprs.map((f) => f.department),
                               ...activeEmps.map((e) => e.department),
-                              'Maintenance', 'Instrumentation', 'Electrical',
+                              ck.department || '',
+                              state.assignedDept || '',
+                              'Mechanical', 'Maintenance', 'Instrumentation', 'Electrical',
                               'Production', 'Quality', 'Utilities', 'EHS / Safety',
                               'Process QA', 'Engineering',
                             ].filter(Boolean))

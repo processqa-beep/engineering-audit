@@ -261,6 +261,7 @@ export class StorageEngine {
           maximum: row.raw.maximum,
           unit: row.raw.unit,
           applicableLines: row.raw.applicableLines || ['ALL'],
+          department: row.raw.department || undefined,
           criticality: row.raw.criticality || 'Medium',
           isCritical: (row.raw.criticality || '').toLowerCase() === 'critical',
           active: row.raw.active !== undefined ? row.raw.active : true,
@@ -618,9 +619,30 @@ export class StorageEngine {
     }
 
     const sourceMatrix = matrixOverride && matrixOverride.length > 0 ? matrixOverride : this.getFprMatrix();
-    const matrix = sourceMatrix.filter(
+    let matrix = sourceMatrix.filter(
       (e) => e.active !== false && e.department && e.department.trim().toLowerCase() === cleanDept
     );
+
+    // Fallback to common department aliases (e.g. Mechanical <-> Maintenance, Utility <-> Utilities)
+    if (matrix.length === 0) {
+      const deptAliasGroups = [
+        ['mechanical', 'mech', 'maintenance', 'maint'],
+        ['electrical', 'elec'],
+        ['instrumentation', 'instrument', 'inst', 'i&c'],
+        ['utilities', 'utility', 'util'],
+        ['production', 'prod'],
+        ['process qa', 'qa', 'quality'],
+      ];
+      const matchedGroup = deptAliasGroups.find((grp) => grp.includes(cleanDept));
+      if (matchedGroup) {
+        matrix = sourceMatrix.filter(
+          (e) =>
+            e.active !== false &&
+            e.department &&
+            matchedGroup.includes(e.department.trim().toLowerCase())
+        );
+      }
+    }
     if (matrix.length === 0) return [];
 
     const secMatches = (eSec: string) => secAliases.has((eSec || '').trim().toLowerCase());

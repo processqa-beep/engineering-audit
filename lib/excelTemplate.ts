@@ -19,6 +19,7 @@ const COLUMNS = [
   'Unit',
   'Criticality',
   'Applicable Lines',
+  'Department',
   'Active',
 ];
 
@@ -37,6 +38,7 @@ const EXAMPLE_ROW = [
   'Visual',
   'Critical',
   'BL#1, BL#2, BL#3, BL#4, BL#6, BL#7, BL#8',
+  'Mechanical',
   'Yes',
 ];
 
@@ -55,6 +57,7 @@ const EXAMPLE_ROW_2 = [
   'bar',
   'Critical',
   'ALL',
+  'Utilities',
   'Yes',
 ];
 
@@ -73,6 +76,7 @@ const EXAMPLE_ROW_3 = [
   '°C',
   'Critical',
   'TL#1, TL#2',
+  'Electrical',
   'Yes',
 ];
 
@@ -100,6 +104,7 @@ const INSTRUCTIONS = [
   ['Unit', 'Unit of measurement: bar, °C, mm, mbar, %, Hz, Visual, etc.'],
   ['Criticality', 'Critical / Major / Minor'],
   ['Applicable Lines', 'Comma-separated list of machines this checkpoint applies to. Use ALL for every machine under this Sub Section. Example: BL#1, BL#2, BL#3 or ALL'],
+  ['Department', 'Responsible department for this audit point (e.g. Mechanical, Maintenance, Electrical, Instrumentation, Utilities, Production, Quality). Automatically maps FPR Lead & HOD CC from the FPR Responsibility Matrix during audits.'],
   ['Active', 'Yes = include in audits.  No = exclude from future audits (historical data preserved).'],
   [''],
   ['NUMERICAL SPEC EXAMPLES:'],
@@ -138,6 +143,7 @@ export function downloadAuditPointTemplate(): void {
     { wch: 10 },  // Unit
     { wch: 12 },  // Criticality
     { wch: 38 },  // Applicable Lines
+    { wch: 18 },  // Department
     { wch: 8 },   // Active
   ];
 

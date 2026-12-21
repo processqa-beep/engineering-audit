@@ -113,9 +113,23 @@ function lookupAuthenticFpr(
   }
 
   const matrix = liveMatrix && liveMatrix.length > 0 ? liveMatrix : AUTHENTIC_FPR_MATRIX;
-  const deptEntries = matrix.filter(
+  let deptEntries = matrix.filter(
     (e) => (e.department || '').trim().toLowerCase() === cleanDept
   );
+  if (deptEntries.length === 0) {
+    const aliasGroups = [
+      ['mechanical', 'mech', 'maintenance', 'maint'],
+      ['electrical', 'elec'],
+      ['instrumentation', 'instrument', 'inst', 'i&c'],
+      ['utilities', 'utility', 'util'],
+      ['production', 'prod'],
+      ['process qa', 'qa', 'quality'],
+    ];
+    const grp = aliasGroups.find((g) => g.includes(cleanDept));
+    if (grp) {
+      deptEntries = matrix.filter((e) => grp.includes((e.department || '').trim().toLowerCase()));
+    }
+  }
   if (deptEntries.length === 0) return null;
 
   const secMatches = (s?: string) => secAliases.has((s || '').trim().toUpperCase());
@@ -147,10 +161,14 @@ function lookupAuthenticFpr(
 // Department display name configuration
 const PLANT_DEPT_CONFIG: Record<string, { displayName: string }> = {
   maintenance: { displayName: 'Maintenance' },
+  mechanical: { displayName: 'Maintenance' },
+  mech: { displayName: 'Maintenance' },
   utilities: { displayName: 'Utilities' },
+  utility: { displayName: 'Utilities' },
   production: { displayName: 'Production' },
   electrical: { displayName: 'Electrical' },
   instrumentation: { displayName: 'Instrumentation' },
+  instrument: { displayName: 'Instrumentation' },
   'process qa': { displayName: 'Process QA' },
   qa: { displayName: 'Process QA' },
 };
