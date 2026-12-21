@@ -151,7 +151,6 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
   });
   const [showColumnSelector, setShowColumnSelector] = useState<boolean>(false);
   const [mobileViewMode, setMobileViewMode] = useState<'cards' | 'table'>('cards');
-  const [autoCaptureSheetFpr, setAutoCaptureSheetFpr] = useState<boolean>(true);
 
   // Reload plant structure whenever mounting or when section changes
   useEffect(() => {
@@ -538,8 +537,8 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
               (s.component?.name || s.componentName || '') === (ck.componentName || ''))
         );
 
-      // Auto-capture Department & FPR Lead from Audit Point Sheet when setting is enabled (unless already manually selected/saved)
-      const sheetDept = autoCaptureSheetFpr ? (ck.department || '').trim() : '';
+      // Always auto-capture Department & FPR Lead defined on the Audit Point Setup sheet (unless already manually selected/saved)
+      const sheetDept = (ck.department || '').trim();
       const defaultDept =
         savedItem?.assignedDept !== undefined && savedItem.assignedDept !== ''
           ? savedItem.assignedDept
@@ -586,7 +585,7 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
     });
 
     setCheckpointStates(states);
-  }, [sectionId, subSectionId, lineId, allCheckpoints, sections, allLines, autoCaptureSheetFpr, allFprMatrix, allEmployees]);
+  }, [sectionId, subSectionId, lineId, allCheckpoints, sections, allLines, allFprMatrix, allEmployees]);
 
   // Group Checkpoints by Component for Separate Rounded Cards
   const groupedComponentSections = useMemo(() => {
@@ -1555,22 +1554,8 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
                     </span>
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => setAutoCaptureSheetFpr((prev) => !prev)}
-                    className={`px-3 py-1.5 rounded-xl border text-xs font-extrabold flex items-center space-x-1.5 transition cursor-pointer ${
-                      autoCaptureSheetFpr
-                        ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200'
-                        : 'bg-slate-100 hover:bg-slate-200 text-slate-600 border-slate-200'
-                    }`}
-                    title="Automatically capture Department & FPR Lead defined in the Audit Point Setup Excel sheet"
-                  >
-                    <Sparkles className={`w-3.5 h-3.5 ${autoCaptureSheetFpr ? 'text-emerald-600' : 'text-slate-400'}`} />
-                    <span>Auto-FPR from Sheet: {autoCaptureSheetFpr ? 'ON' : 'OFF'}</span>
-                  </button>
-
-                  <span className="text-[11px] text-slate-500 font-semibold hidden lg:inline">
-                    Choose column heads &amp; auto-capture FPR from point setup
+                  <span className="text-[11px] text-slate-500 font-semibold hidden sm:inline">
+                    Choose which column heads display in check sheet &amp; mobile view
                   </span>
                 </div>
 
