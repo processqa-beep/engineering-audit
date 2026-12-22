@@ -12,7 +12,6 @@ import { SettingsView } from '../components/SettingsView';
 import { AboutView } from '../components/AboutView';
 import { AuditPointSetupView } from '../components/AuditPointSetupView';
 import { PlantStructurePanel } from '../components/PlantStructurePanel';
-import { DigestSettingsPanel } from '../components/DigestSettingsPanel';
 import { LoginPage } from '../components/LoginPage';
 import { StorageEngine } from '../lib/storageEngine';
 import { SupabaseBackendClient } from '../lib/supabaseBackend';
@@ -159,9 +158,6 @@ export default function Home() {
                 <PlantStructurePanel />
               </div>
             ) : <DashboardView onNavigate={setActiveTab} currentUser={currentUser} />
-          )}
-          {activeTab === 'digest-settings' && (
-            currentUser.role === 'Admin' ? <DigestSettingsPanel currentUser={currentUser} standalone /> : <DashboardView onNavigate={setActiveTab} currentUser={currentUser} />
           )}
           {activeTab === 'settings' && (
             currentUser.role === 'Admin' ? <SettingsView currentUser={currentUser} /> : <DashboardView onNavigate={setActiveTab} currentUser={currentUser} />

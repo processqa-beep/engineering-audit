@@ -17,12 +17,13 @@ import { StorageEngine } from '../lib/storageEngine';
 import { SupabaseBackendClient } from '../lib/supabaseBackend';
 import { generateAuditPdfReport } from '../lib/pdfGenerator';
 import { generateAuditExcelReport } from '../lib/excelGenerator';
-import { AuditHeader, AuditResult } from '../lib/types';
+import { AuditHeader, AuditResult, ActionItem } from '../lib/types';
 import { PhotoModal } from './PhotoModal';
 
 export const AuditHistoryView: React.FC = () => {
   const [audits, setAudits] = useState<AuditHeader[]>([]);
   const [auditResults, setAuditResults] = useState<AuditResult[]>([]);
+  const [actions, setActions] = useState<ActionItem[]>([]);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedSectionFilter, setSelectedSectionFilter] = useState<string>('ALL');
 
@@ -30,20 +31,30 @@ export const AuditHistoryView: React.FC = () => {
   const [activePhotoUrl, setActivePhotoUrl] = useState<string | undefined>();
 
   const [syncingCloud, setSyncingCloud] = useState<boolean>(false);
+  const [loadingReportId, setLoadingReportId] = useState<string | null>(null);
 
   const loadAudits = async () => {
     setAudits(StorageEngine.getAudits());
     setAuditResults(StorageEngine.getAuditResults());
+    setActions(StorageEngine.getActions());
 
     if (SupabaseBackendClient.isConfigured()) {
       setSyncingCloud(true);
       try {
-        const [cloudAudits, cloudResults] = await Promise.all([
+        const [cloudAudits, cloudResults, cloudActions] = await Promise.allSettled([
           SupabaseBackendClient.fetchAudits(),
           SupabaseBackendClient.fetchAuditResults(),
+          SupabaseBackendClient.fetchActions(),
         ]);
-        if (cloudAudits && cloudAudits.length > 0) setAudits(cloudAudits);
-        if (cloudResults && cloudResults.length > 0) setAuditResults(cloudResults);
+        if (cloudAudits.status === 'fulfilled' && cloudAudits.value && cloudAudits.value.length > 0) {
+          setAudits(cloudAudits.value);
+        }
+        if (cloudResults.status === 'fulfilled' && cloudResults.value && cloudResults.value.length > 0) {
+          setAuditResults(cloudResults.value);
+        }
+        if (cloudActions.status === 'fulfilled' && cloudActions.value && cloudActions.value.length > 0) {
+          setActions(cloudActions.value);
+        }
       } catch (err) {
         console.warn('Audit history cloud fetch notice:', err);
       } finally {
@@ -56,21 +67,48 @@ export const AuditHistoryView: React.FC = () => {
     loadAudits();
   }, []);
 
+  const sectionOptions = Array.from(
+    new Set(audits.map((a) => (a.sectionName || a.sectionId || '').trim()).filter(Boolean))
+  ).sort();
+
   const filteredAudits = audits.filter((a) => {
-    if (selectedSectionFilter !== 'ALL' && a.sectionId !== selectedSectionFilter && a.sectionName !== selectedSectionFilter) {
-      return false;
+    if (selectedSectionFilter !== 'ALL') {
+      const sel = selectedSectionFilter.trim().toLowerCase();
+      const sId = (a.sectionId || '').trim().toLowerCase();
+      const sName = (a.sectionName || '').trim().toLowerCase();
+      if (sId !== sel && sName !== sel) return false;
     }
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
-      const matchId = a.auditId.toLowerCase().includes(q);
-      const matchAuditor = a.auditorName.toLowerCase().includes(q);
+      const matchId = (a.auditId || '').toLowerCase().includes(q);
+      const matchAuditor = (a.auditorName || '').toLowerCase().includes(q);
       const matchSec = (a.sectionName || '').toLowerCase().includes(q);
       const matchSubSec = (a.subSectionName || '').toLowerCase().includes(q);
       const matchLine = (a.lineName || '').toLowerCase().includes(q);
-      return matchId || matchAuditor || matchSec || matchSubSec || matchLine;
+      const matchEquip = (a.equipmentName || '').toLowerCase().includes(q);
+      return matchId || matchAuditor || matchSec || matchSubSec || matchLine || matchEquip;
     }
     return true;
   });
+
+  const getResultsForAudit = async (auditId: string): Promise<AuditResult[]> => {
+    const existing = auditResults.filter((r) => r.auditId === auditId);
+    if (existing.length > 0 || !SupabaseBackendClient.isConfigured()) return existing;
+    setLoadingReportId(auditId);
+    try {
+      const fetched = await SupabaseBackendClient.fetchAuditResults(auditId);
+      const matching = (fetched || []).filter((r) => r.auditId === auditId);
+      if (matching.length > 0) {
+        setAuditResults((prev) => {
+          const other = prev.filter((r) => r.auditId !== auditId);
+          return [...other, ...matching];
+        });
+      }
+      return matching;
+    } finally {
+      setLoadingReportId(null);
+    }
+  };
 
   const selectedAuditResults = selectedAuditHeader
     ? auditResults.filter((r) => r.auditId === selectedAuditHeader.auditId)
@@ -84,28 +122,46 @@ export const AuditHistoryView: React.FC = () => {
           <h2 className="text-xl font-extrabold text-slate-900 flex items-center space-x-2">
             <History className="w-5 h-5 text-indigo-600" />
             <span>AUDIT HISTORY &amp; REPORTS</span>
+            <span className="text-xs font-black bg-indigo-50 text-indigo-700 border border-indigo-200 px-2.5 py-0.5 rounded-full">
+              {filteredAudits.length === audits.length
+                ? `All ${audits.length}`
+                : `${filteredAudits.length} of ${audits.length}`}
+            </span>
           </h2>
           <p className="text-xs text-slate-500 mt-1 font-semibold">
-            View completed engineering audit snapshots, PDF reports, Excel downloads, and evaluation history across all devices.
+            View all completed engineering audit snapshots, PDF reports, Excel downloads, and evaluation history across all devices.
           </p>
         </div>
 
-        {/* Search, Filter & Cloud Refresh */}
-        <div className="flex flex-wrap items-center gap-3">
+        {/* Search, Section Filter & Cloud Refresh */}
+        <div className="flex flex-wrap items-center gap-2.5">
           <button
             onClick={loadAudits}
             disabled={syncingCloud}
             className="flex items-center space-x-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 px-3.5 py-2 rounded-xl text-xs font-bold transition border border-indigo-200"
           >
             <History className={`w-3.5 h-3.5 ${syncingCloud ? 'animate-spin' : ''}`} />
-            <span>{syncingCloud ? 'Syncing...' : 'Sync Cloud Records'}</span>
+            <span>{syncingCloud ? 'Syncing...' : 'Sync All Audits'}</span>
           </button>
+
+          <select
+            value={selectedSectionFilter}
+            onChange={(e) => setSelectedSectionFilter(e.target.value)}
+            className="bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-3 py-2 text-xs font-bold focus:border-indigo-500 focus:outline-none"
+          >
+            <option value="ALL">All Sections ({audits.length})</option>
+            {sectionOptions.map((sec) => (
+              <option key={sec} value={sec}>
+                {sec}
+              </option>
+            ))}
+          </select>
 
           <div className="relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
             <input
               type="text"
-              placeholder="Search Audit ID, Auditor..."
+              placeholder="Search Audit ID, Line, Auditor..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="bg-slate-50 border border-slate-200 text-slate-900 rounded-xl pl-9 pr-3 py-2 text-xs font-bold focus:bg-white focus:border-indigo-500 focus:outline-none transition shadow-xs w-56"
@@ -156,7 +212,7 @@ export const AuditHistoryView: React.FC = () => {
                     <td className="px-4 py-4 text-center font-bold text-emerald-600">{a.okCount}</td>
                     <td className="px-4 py-4 text-center font-bold text-rose-600">{a.ngCount}</td>
                     <td className="px-4 py-4 text-center font-mono font-extrabold text-indigo-700">
-                      {a.compliancePercent.toFixed(1)}%
+                      {Number(a.compliancePercent ?? 0).toFixed(1)}%
                     </td>
                     <td className="px-4 py-4 text-center">
                       <span
@@ -174,34 +230,36 @@ export const AuditHistoryView: React.FC = () => {
                     <td className="px-4 py-4 text-right">
                       <div className="flex items-center justify-end space-x-1">
                         <button
-                          onClick={() => setSelectedAuditHeader(a)}
-                          className="p-1.5 text-indigo-600 hover:bg-indigo-50 rounded-xl transition"
+                          onClick={async () => {
+                            await getResultsForAudit(a.auditId);
+                            setSelectedAuditHeader(a);
+                          }}
+                          disabled={loadingReportId === a.auditId}
+                          className="p-1.5 text-indigo-600 hover:bg-indigo-50 rounded-xl transition disabled:opacity-40"
                           title="View Audit Snapshot"
                         >
                           <Eye className="w-4 h-4" />
                         </button>
                         <button
-                          onClick={() =>
-                            generateAuditPdfReport(
-                              a,
-                              auditResults.filter((r) => r.auditId === a.auditId),
-                              []
-                            )
-                          }
-                          className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-xl transition"
+                          onClick={async () => {
+                            const res = await getResultsForAudit(a.auditId);
+                            const acts = actions.filter((act) => act.auditId === a.auditId);
+                            generateAuditPdfReport(a, res, acts);
+                          }}
+                          disabled={loadingReportId === a.auditId}
+                          className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-xl transition disabled:opacity-40"
                           title="Download PDF Report"
                         >
                           <FileText className="w-4 h-4" />
                         </button>
                         <button
-                          onClick={() =>
-                            generateAuditExcelReport(
-                              a,
-                              auditResults.filter((r) => r.auditId === a.auditId),
-                              []
-                            )
-                          }
-                          className="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded-xl transition"
+                          onClick={async () => {
+                            const res = await getResultsForAudit(a.auditId);
+                            const acts = actions.filter((act) => act.auditId === a.auditId);
+                            generateAuditExcelReport(a, res, acts);
+                          }}
+                          disabled={loadingReportId === a.auditId}
+                          className="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded-xl transition disabled:opacity-40"
                           title="Export Excel Data"
                         >
                           <Upload className="w-4 h-4" />

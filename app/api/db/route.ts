@@ -487,24 +487,39 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ success: true, data: fallbackRows });
     }
 
-    // 6. FETCH AUDITS
+    // 6. FETCH AUDITS (Paginated past PostgREST 1000-row default limit)
     if (action === 'fetchAudits') {
-      const { data, error } = await supabase
-        .from('audits')
-        .select('*')
-        .order('date', { ascending: false });
-      if (error) throw error;
-      return NextResponse.json({ success: true, data });
+      const allAudits: any[] = [];
+      for (let from = 0; from < 10000; from += 1000) {
+        const { data, error } = await supabase
+          .from('audits')
+          .select('*')
+          .order('date', { ascending: false })
+          .range(from, from + 999);
+        if (error) throw error;
+        if (data && data.length > 0) allAudits.push(...data);
+        if (!data || data.length < 1000) break;
+      }
+      return NextResponse.json({ success: true, data: allAudits });
     }
 
-    // 7. FETCH AUDIT RESULTS
+    // 7. FETCH AUDIT RESULTS (Paginated past PostgREST 1000-row default limit)
     if (action === 'fetchAuditResults') {
       const auditId = searchParams.get('auditId');
-      let query = supabase.from('audit_results').select('*').order('timestamp', { ascending: false }).limit(5000);
-      if (auditId) query = query.eq('audit_id', auditId);
-      const { data, error } = await query;
-      if (error) throw error;
-      return NextResponse.json({ success: true, data });
+      const allResults: any[] = [];
+      for (let from = 0; from < 20000; from += 1000) {
+        let query = supabase
+          .from('audit_results')
+          .select('*')
+          .order('timestamp', { ascending: false })
+          .range(from, from + 999);
+        if (auditId) query = query.eq('audit_id', auditId);
+        const { data, error } = await query;
+        if (error) throw error;
+        if (data && data.length > 0) allResults.push(...data);
+        if (!data || data.length < 1000) break;
+      }
+      return NextResponse.json({ success: true, data: allResults });
     }
 
     // 8. FETCH ACTIONS
@@ -516,6 +531,124 @@ export async function GET(req: NextRequest) {
       if (error) throw error;
       const enriched = await enrichActionsWithAuditResults(data || []);
       return NextResponse.json({ success: true, data: enriched });
+    }
+
+    // 8.5 FETCH DATABASE & IMAGE STORAGE USAGE STATUS (ADMIN ONLY)
+    if (action === 'fetchDbStatus') {
+      const tableNames = [
+        'audits',
+        'audit_results',
+        'action_items',
+        'checkpoints',
+        'employees',
+        'fpr_matrix',
+        'sections',
+        'sub_sections',
+        'lines',
+        'equipment',
+        'plant_structure',
+      ];
+
+      const tableStats = await Promise.all(
+        tableNames.map(async (tableName) => {
+          try {
+            const { count } = await supabase
+              .from(tableName)
+              .select('*', { count: 'exact', head: true });
+            // Fetch sample/rows to estimate real serialized payload bytes cleanly
+            const { data } = await supabase.from(tableName).select('*').limit(1500);
+            const sampleRows = data || [];
+            const rowCount = count ?? sampleRows.length;
+            let estimatedBytes = 0;
+            if (sampleRows.length > 0) {
+              const rawBytes = Buffer.byteLength(JSON.stringify(sampleRows), 'utf8');
+              const avgRowBytes = rawBytes / sampleRows.length;
+              // Apply ~1.5x Postgres tuple header, index & TOAST overhead factor
+              estimatedBytes = Math.round(avgRowBytes * rowCount * 1.5);
+            }
+            return {
+              table: tableName,
+              rows: rowCount,
+              estimatedBytes,
+            };
+          } catch {
+            return { table: tableName, rows: 0, estimatedBytes: 0 };
+          }
+        })
+      );
+
+      const totalRows = tableStats.reduce((sum, t) => sum + t.rows, 0);
+      // Add ~10 MB base PostgreSQL system catalog/extensions overhead for realistic total DB footprint
+      const dbDataBytes = tableStats.reduce((sum, t) => sum + t.estimatedBytes, 0);
+      const dbQuotaMb = 500; // Supabase Free Plan PostgreSQL quota
+      const dbUsedMb = Number(((dbDataBytes / (1024 * 1024)) + 10).toFixed(2));
+      const dbRemainingMb = Number(Math.max(0, dbQuotaMb - dbUsedMb).toFixed(2));
+      const dbPercentUsed = Number(Math.min(100, (dbUsedMb / dbQuotaMb) * 100).toFixed(2));
+
+      // Storage Bucket: audit-photos exact size across folders
+      const listFolderStats = async (folder: string) => {
+        let offset = 0;
+        let files = 0;
+        let bytes = 0;
+        while (offset < 10000) {
+          const { data, error } = await supabase.storage
+            .from('audit-photos')
+            .list(folder, { limit: 1000, offset });
+          if (error || !data || data.length === 0) break;
+          for (const item of data) {
+            if (item.id && item.metadata && typeof item.metadata.size === 'number') {
+              files += 1;
+              bytes += item.metadata.size;
+            }
+          }
+          if (data.length < 1000) break;
+          offset += 1000;
+        }
+        return { folder: folder || 'root', files, bytes };
+      };
+
+      const [auditsFolder, draftsFolder, rootFolder] = await Promise.all([
+        listFolderStats('audits'),
+        listFolderStats('drafts'),
+        listFolderStats(''),
+      ]);
+
+      const storageUsedBytes = auditsFolder.bytes + draftsFolder.bytes + rootFolder.bytes;
+      const storageTotalFiles = auditsFolder.files + draftsFolder.files + rootFolder.files;
+      const storageQuotaMb = 1024; // Supabase Free Plan 1 GB File Storage quota
+      const storageUsedMb = Number((storageUsedBytes / (1024 * 1024)).toFixed(2));
+      const storageRemainingMb = Number(Math.max(0, storageQuotaMb - storageUsedMb).toFixed(2));
+      const storagePercentUsed = Number(Math.min(100, (storageUsedMb / storageQuotaMb) * 100).toFixed(2));
+
+      return NextResponse.json({
+        success: true,
+        checkedAt: new Date().toISOString(),
+        database: {
+          quotaMb: dbQuotaMb,
+          dataBytes: dbDataBytes,
+          usedMb: dbUsedMb,
+          remainingMb: dbRemainingMb,
+          percentUsed: dbPercentUsed,
+          totalRows,
+          tables: tableStats.sort((a, b) => b.estimatedBytes - a.estimatedBytes),
+        },
+        storage: {
+          bucket: 'audit-photos',
+          quotaMb: storageQuotaMb,
+          usedBytes: storageUsedBytes,
+          usedMb: storageUsedMb,
+          remainingMb: storageRemainingMb,
+          percentUsed: storagePercentUsed,
+          totalFiles: storageTotalFiles,
+          folders: [
+            { label: 'Audit & Closure Photos (audits/)', files: auditsFolder.files, bytes: auditsFolder.bytes },
+            { label: 'Saved Draft Photos (drafts/)', files: draftsFolder.files, bytes: draftsFolder.bytes },
+            ...(rootFolder.files > 0
+              ? [{ label: 'Other Root Files', files: rootFolder.files, bytes: rootFolder.bytes }]
+              : []),
+          ],
+        },
+      });
     }
 
     // 9. FETCH DIGEST SCHEDULE & ESCALATION CONFIG

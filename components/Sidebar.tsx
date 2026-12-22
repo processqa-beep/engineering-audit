@@ -43,7 +43,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'audits',             label: 'Audit History & Reports',       icon: History },
     { id: 'audit-point-setup',  label: 'Audit Point Setup (Excel)',     icon: FileSpreadsheet,  badge: 'Admin', adminOnly: true },
     { id: 'plant-structure',    label: 'Plant Structure Settings',      icon: Layers,            badge: 'Admin', adminOnly: true },
-    { id: 'digest-settings',    label: 'Mail Schedule & Escalation',    icon: Mail,              badge: 'Owner', adminOnly: true },
   ];
 
   const navItems = allNavItems.filter((item) => {

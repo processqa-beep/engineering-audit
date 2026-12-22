@@ -28,6 +28,7 @@ import {
   Database,
   ExternalLink,
   Copy,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { StorageEngine } from '../lib/storageEngine';
 import { SupabaseBackendClient } from '../lib/supabaseBackend';
@@ -531,9 +532,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ currentUser }) => {
 
   const [savedMessage, setSavedMessage] = useState<string>('');
 
-  // Supabase Integration
+  // Supabase Integration & Storage Monitor (Admin Only)
+  const isStrictAdmin = currentUser?.role === 'Admin';
   const [supabaseTest, setSupabaseTest] = useState<{ testing: boolean; message?: string; error?: string } | null>(null);
   const [supabaseSyncing, setSupabaseSyncing] = useState(false);
+  const [dbStatus, setDbStatus] = useState<Awaited<ReturnType<typeof SupabaseBackendClient.fetchDbStatus>> | null>(null);
+  const [loadingDbStatus, setLoadingDbStatus] = useState<boolean>(false);
+
+  const handleFetchDbStatus = async () => {
+    if (!isStrictAdmin) return;
+    setLoadingDbStatus(true);
+    try {
+      const res = await SupabaseBackendClient.fetchDbStatus();
+      setDbStatus(res);
+    } finally {
+      setLoadingDbStatus(false);
+    }
+  };
 
   const handleTestSupabase = async () => {
     setSupabaseTest({ testing: true });
@@ -610,6 +625,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ currentUser }) => {
   useEffect(() => {
     handleRefreshAll();
     SupabaseBackendClient.fetchPlantStructure().catch(() => {});
+    if (isStrictAdmin) {
+      handleFetchDbStatus().catch(() => {});
+    }
   }, []);
 
   const handleSaveFprEntry = (entry: Partial<FprEntry>) => {
@@ -1392,6 +1410,229 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ currentUser }) => {
           </div>
         )}
       </div>
+
+      {/* ─────────────────────────────────────────────────────────────────── */}
+      {/* 4. DATABASE & IMAGE STORAGE QUOTA STATUS (ADMIN ONLY)              */}
+      {/* ─────────────────────────────────────────────────────────────────── */}
+      {isStrictAdmin && (
+        <div className="bg-white p-6 rounded-3xl border border-slate-200/90 shadow-xl shadow-slate-300/40 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-3 border-b border-slate-100">
+            <div>
+              <h3 className="text-base font-extrabold text-slate-900 flex items-center space-x-2">
+                <HardDrive className="w-5 h-5 text-indigo-600" />
+                <span>DATABASE &amp; IMAGE STORAGE STATUS</span>
+                <span className="text-[10px] font-black bg-indigo-50 text-indigo-700 border border-indigo-200 px-2 py-0.5 rounded-md">
+                  Admin Only
+                </span>
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5 font-semibold">
+                Live capacity monitor for Supabase PostgreSQL database (500 MB plan limit) and Image Storage bucket (`audit-photos`, 1,024 MB limit).
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleFetchDbStatus}
+              disabled={loadingDbStatus}
+              className="flex items-center space-x-1.5 px-4 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-2xl font-extrabold text-xs transition border border-indigo-200 self-start sm:self-auto cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingDbStatus ? 'animate-spin' : ''}`} />
+              <span>{loadingDbStatus ? 'Calculating...' : 'Refresh Storage Usage'}</span>
+            </button>
+          </div>
+
+          {loadingDbStatus && !dbStatus ? (
+            <div className="py-8 text-center text-xs font-bold text-slate-500 flex items-center justify-center space-x-2">
+              <RefreshCw className="w-4 h-4 animate-spin text-indigo-600" />
+              <span>Scanning Supabase tables and `audit-photos` image storage...</span>
+            </div>
+          ) : dbStatus?.success && dbStatus.database && dbStatus.storage ? (
+            (() => {
+              const db = dbStatus.database;
+              const st = dbStatus.storage;
+              const formatBytes = (b: number) => {
+                if (b < 1024) return `${b} B`;
+                if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+                return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+              };
+              const barColor = (pct: number) =>
+                pct >= 85 ? 'bg-rose-600' : pct >= 65 ? 'bg-amber-500' : 'bg-emerald-500';
+
+              return (
+                <div className="space-y-5">
+                  {/* Top Summary Quota Cards */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {/* PostgreSQL Database Usage */}
+                    <div className="bg-slate-50/90 p-5 rounded-2xl border border-slate-200 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center space-x-2">
+                          <div className="w-8 h-8 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center">
+                            <Database className="w-4 h-4" />
+                          </div>
+                          <div>
+                            <div className="text-xs font-extrabold text-slate-900">PostgreSQL Database</div>
+                            <div className="text-[10px] font-semibold text-slate-500">
+                              {db.totalRows.toLocaleString()} total rows across {db.tables.length} tables
+                            </div>
+                          </div>
+                        </div>
+                        <span
+                          className={`text-xs font-black px-2.5 py-1 rounded-xl border ${
+                            db.percentUsed >= 85
+                              ? 'bg-rose-100 text-rose-800 border-rose-200'
+                              : db.percentUsed >= 65
+                              ? 'bg-amber-100 text-amber-800 border-amber-200'
+                              : 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                          }`}
+                        >
+                          {db.percentUsed}% Used
+                        </span>
+                      </div>
+
+                      <div className="w-full h-3 bg-slate-200 rounded-full overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all ${barColor(db.percentUsed)}`}
+                          style={{ width: `${Math.max(2, Math.min(100, db.percentUsed))}%` }}
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2 text-xs pt-1">
+                        <div className="bg-white p-2.5 rounded-xl border border-slate-200/80">
+                          <span className="text-[10px] text-slate-400 font-bold block">Est. Used</span>
+                          <strong className="text-slate-900 font-extrabold">{db.usedMb} MB</strong>
+                        </div>
+                        <div className="bg-white p-2.5 rounded-xl border border-slate-200/80">
+                          <span className="text-[10px] text-slate-400 font-bold block">Remaining</span>
+                          <strong className="text-emerald-700 font-extrabold">{db.remainingMb} MB</strong>
+                        </div>
+                        <div className="bg-white p-2.5 rounded-xl border border-slate-200/80">
+                          <span className="text-[10px] text-slate-400 font-bold block">Total Quota</span>
+                          <strong className="text-indigo-700 font-extrabold">{db.quotaMb} MB</strong>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Image Storage Usage */}
+                    <div className="bg-slate-50/90 p-5 rounded-2xl border border-slate-200 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center space-x-2">
+                          <div className="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center">
+                            <ImageIcon className="w-4 h-4" />
+                          </div>
+                          <div>
+                            <div className="text-xs font-extrabold text-slate-900">Image Storage (`{st.bucket}`)</div>
+                            <div className="text-[10px] font-semibold text-slate-500">
+                              {st.totalFiles.toLocaleString()} stored images (exact bucket usage)
+                            </div>
+                          </div>
+                        </div>
+                        <span
+                          className={`text-xs font-black px-2.5 py-1 rounded-xl border ${
+                            st.percentUsed >= 85
+                              ? 'bg-rose-100 text-rose-800 border-rose-200'
+                              : st.percentUsed >= 65
+                              ? 'bg-amber-100 text-amber-800 border-amber-200'
+                              : 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                          }`}
+                        >
+                          {st.percentUsed}% Used
+                        </span>
+                      </div>
+
+                      <div className="w-full h-3 bg-slate-200 rounded-full overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all ${barColor(st.percentUsed)}`}
+                          style={{ width: `${Math.max(2, Math.min(100, st.percentUsed))}%` }}
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2 text-xs pt-1">
+                        <div className="bg-white p-2.5 rounded-xl border border-slate-200/80">
+                          <span className="text-[10px] text-slate-400 font-bold block">Images Used</span>
+                          <strong className="text-slate-900 font-extrabold">{st.usedMb} MB</strong>
+                        </div>
+                        <div className="bg-white p-2.5 rounded-xl border border-slate-200/80">
+                          <span className="text-[10px] text-slate-400 font-bold block">Remaining</span>
+                          <strong className="text-emerald-700 font-extrabold">{st.remainingMb} MB</strong>
+                        </div>
+                        <div className="bg-white p-2.5 rounded-xl border border-slate-200/80">
+                          <span className="text-[10px] text-slate-400 font-bold block">Total Quota</span>
+                          <strong className="text-indigo-700 font-extrabold">{st.quotaMb} MB (1 GB)</strong>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Image Folders + Per-Table Breakdown */}
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+                    {/* Bucket Folder Breakdown */}
+                    <div className="border border-slate-200 rounded-2xl overflow-hidden">
+                      <div className="bg-slate-100 px-4 py-2.5 font-extrabold text-slate-800 text-[11px] uppercase tracking-wider border-b border-slate-200">
+                        Image Storage Breakdown (`{st.bucket}`)
+                      </div>
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="bg-slate-50 text-[10px] font-bold text-slate-500 uppercase border-b border-slate-100">
+                            <th className="px-4 py-2">Folder</th>
+                            <th className="px-4 py-2 text-right">Files</th>
+                            <th className="px-4 py-2 text-right">Size</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {st.folders.map((f) => (
+                            <tr key={f.label} className="hover:bg-slate-50">
+                              <td className="px-4 py-2 font-bold text-slate-800">{f.label}</td>
+                              <td className="px-4 py-2 text-right font-mono font-bold text-indigo-700">{f.files}</td>
+                              <td className="px-4 py-2 text-right font-mono font-bold text-slate-700">{formatBytes(f.bytes)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* PostgreSQL Tables Breakdown */}
+                    <div className="border border-slate-200 rounded-2xl overflow-hidden">
+                      <div className="bg-slate-100 px-4 py-2.5 font-extrabold text-slate-800 text-[11px] uppercase tracking-wider border-b border-slate-200">
+                        Database Table Records &amp; Est. Size
+                      </div>
+                      <div className="max-h-56 overflow-y-auto">
+                        <table className="w-full text-left border-collapse">
+                          <thead className="sticky top-0 bg-slate-50">
+                            <tr className="text-[10px] font-bold text-slate-500 uppercase border-b border-slate-100">
+                              <th className="px-4 py-2">Table</th>
+                              <th className="px-4 py-2 text-right">Rows</th>
+                              <th className="px-4 py-2 text-right">Est. Size</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {db.tables.map((t) => (
+                              <tr key={t.table} className="hover:bg-slate-50">
+                                <td className="px-4 py-1.5 font-mono font-bold text-slate-800">{t.table}</td>
+                                <td className="px-4 py-1.5 text-right font-mono font-bold text-indigo-700">{t.rows.toLocaleString()}</td>
+                                <td className="px-4 py-1.5 text-right font-mono font-semibold text-slate-600">{formatBytes(t.estimatedBytes)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </div>
+
+                  {dbStatus.checkedAt && (
+                    <p className="text-[10px] text-slate-400 font-semibold text-right">
+                      Last checked: {new Date(dbStatus.checkedAt).toLocaleString()} • Database size includes ~10 MB PostgreSQL system overhead estimate; Image storage reflects exact Supabase Storage file sizes.
+                    </p>
+                  )}
+                </div>
+              );
+            })()
+          ) : (
+            <div className="p-4 bg-rose-50 border border-rose-200 rounded-2xl text-xs font-bold text-rose-700">
+              {dbStatus?.message || 'Unable to load database & image storage statistics.'}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* FPR Add / Edit Modal */}
       {showFprForm && typeof window !== 'undefined' && createPortal(

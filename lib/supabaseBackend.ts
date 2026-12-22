@@ -443,7 +443,13 @@ export class SupabaseBackendClient {
   // ── 6. AUDITS & RESULTS VIA SERVER PROXY ───────────────────────────────────
   public static async fetchAudits(): Promise<AuditHeader[]> {
     try {
-      const res = await fetch('/api/db?action=fetchAudits');
+      const res = await fetch(`/api/db?action=fetchAudits&_t=${Date.now()}`, {
+        cache: 'no-store',
+        headers: {
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          Pragma: 'no-cache',
+        },
+      });
       const json = await res.json();
       if (!res.ok || !json.success || !json.data || json.data.length === 0) {
         return StorageEngine.getAudits();
@@ -468,7 +474,7 @@ export class SupabaseBackendClient {
         ngCount: d.ng_count,
         obsCount: d.obs_count,
         naCount: d.na_count,
-        compliancePercent: Number(d.compliance_percent),
+        compliancePercent: Number(d.compliance_percent ?? 0),
         overallStatus: d.overall_status,
         syncStatus: 'SYNCED',
         isDraft: d.is_draft,
@@ -485,8 +491,10 @@ export class SupabaseBackendClient {
 
   public static async fetchAuditResults(auditId?: string): Promise<AuditResult[]> {
     try {
-      const url = auditId ? `/api/db?action=fetchAuditResults&auditId=${encodeURIComponent(auditId)}` : '/api/db?action=fetchAuditResults';
-      const res = await fetch(url);
+      const url = auditId
+        ? `/api/db?action=fetchAuditResults&auditId=${encodeURIComponent(auditId)}&_t=${Date.now()}`
+        : `/api/db?action=fetchAuditResults&_t=${Date.now()}`;
+      const res = await fetch(url, { cache: 'no-store' });
       const json = await res.json();
       if (!res.ok || !json.success || !json.data || json.data.length === 0) {
         return StorageEngine.getAuditResults();
@@ -519,7 +527,9 @@ export class SupabaseBackendClient {
         timestamp: d.timestamp,
       }));
 
-      StorageEngine.saveAuditResults(mapped);
+      if (!auditId) {
+        StorageEngine.saveAuditResults(mapped);
+      }
       return mapped;
     } catch {
       return StorageEngine.getAuditResults();
@@ -1012,6 +1022,40 @@ export class SupabaseBackendClient {
       return Boolean(json.success);
     } catch {
       return false;
+    }
+  }
+
+  // ── 12. DATABASE & STORAGE USAGE STATUS ────────────────────────────────────
+  public static async fetchDbStatus(): Promise<{
+    success: boolean;
+    checkedAt?: string;
+    database?: {
+      quotaMb: number;
+      dataBytes: number;
+      usedMb: number;
+      remainingMb: number;
+      percentUsed: number;
+      totalRows: number;
+      tables: { table: string; rows: number; estimatedBytes: number }[];
+    };
+    storage?: {
+      bucket: string;
+      quotaMb: number;
+      usedBytes: number;
+      usedMb: number;
+      remainingMb: number;
+      percentUsed: number;
+      totalFiles: number;
+      folders: { label: string; files: number; bytes: number }[];
+    };
+    message?: string;
+  }> {
+    try {
+      const res = await fetch(`/api/db?action=fetchDbStatus&_t=${Date.now()}`, { cache: 'no-store' });
+      const json = await res.json();
+      return json;
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Failed to fetch database status' };
     }
   }
 }

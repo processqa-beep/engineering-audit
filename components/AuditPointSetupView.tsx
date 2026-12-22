@@ -893,12 +893,84 @@ export const AuditPointSetupView: React.FC<AuditPointSetupViewProps> = ({ isAdmi
     });
   };
 
+  // Build merged Section Filter Options (Master sections + any sections present in uploaded Excel checkpoints)
+  const sectionFilterOptions = useMemo(() => {
+    const normalizeKey = (s?: string) => (s || '').trim().toLowerCase();
+    const map = new Map<string, { value: string; label: string; aliases: string[] }>();
+
+    const canonicalAlias = (raw: string): string => {
+      const k = normalizeKey(raw);
+      if (k === 'gr' || k.startsWith('grind')) return 'grinding';
+      if (k === 'ro' || k.startsWith('robot')) return 'robot';
+      if (k === 'ws' || k.startsWith('wash')) return 'washing';
+      if (k === 'tp' || k.startsWith('temper')) return 'tempering';
+      if (k === 'ct' || k.startsWith('cut')) return 'cutting';
+      if (k === 'an' || k.startsWith('anneal')) return 'annealing';
+      if (k === 'pk' || k.startsWith('pack')) return 'packing';
+      if (k === 'ut' || k.startsWith('util')) return 'utilities';
+      return k;
+    };
+
+    sections.forEach((s) => {
+      const canon = canonicalAlias(s.name || s.id);
+      if (!canon) return;
+      map.set(canon, {
+        value: canon,
+        label: s.name || s.id,
+        aliases: Array.from(new Set([normalizeKey(s.id), normalizeKey(s.name), canon].filter(Boolean))),
+      });
+    });
+
+    checkpoints.forEach((ck) => {
+      const rawName = (ck.sectionName || ck.sectionId || '').trim();
+      const canon = canonicalAlias(rawName);
+      if (!canon) return;
+      const existing = map.get(canon);
+      if (existing) {
+        const nextAliases = new Set([
+          ...existing.aliases,
+          normalizeKey(ck.sectionId),
+          normalizeKey(ck.sectionName),
+          canon,
+        ].filter(Boolean));
+        existing.aliases = Array.from(nextAliases);
+      } else {
+        map.set(canon, {
+          value: canon,
+          label: rawName,
+          aliases: Array.from(new Set([normalizeKey(ck.sectionId), normalizeKey(ck.sectionName), canon].filter(Boolean))),
+        });
+      }
+    });
+
+    return Array.from(map.values()).sort((a, b) => a.label.localeCompare(b.label));
+  }, [sections, checkpoints]);
+
   // ── Filtered table ────────────────────────────────────────────────────────
   const filtered = useMemo(() => {
     const q = search.toLowerCase();
+    const selectedSecOpt =
+      filterSection === 'ALL'
+        ? null
+        : sectionFilterOptions.find((opt) => opt.value === filterSection);
+
     return checkpoints.filter((ck) => {
-      if (filterSection !== 'ALL' && ck.sectionId !== filterSection && ck.sectionName !== filterSection) return false;
-      if (filterCriticality !== 'ALL' && ck.criticality !== filterCriticality) return false;
+      if (filterSection !== 'ALL') {
+        const ckId = (ck.sectionId || '').trim().toLowerCase();
+        const ckName = (ck.sectionName || '').trim().toLowerCase();
+        if (selectedSecOpt) {
+          const matchesAlias =
+            selectedSecOpt.aliases.includes(ckId) ||
+            selectedSecOpt.aliases.includes(ckName) ||
+            ckId.startsWith(selectedSecOpt.value) ||
+            ckName.startsWith(selectedSecOpt.value);
+          if (!matchesAlias) return false;
+        } else {
+          const target = filterSection.trim().toLowerCase();
+          if (ckId !== target && ckName !== target) return false;
+        }
+      }
+      if (filterCriticality !== 'ALL' && (ck.criticality || '').toLowerCase() !== filterCriticality.toLowerCase()) return false;
       if (filterActive === 'Yes' && !ck.active) return false;
       if (filterActive === 'No' && ck.active) return false;
       if (q && !(
@@ -911,7 +983,7 @@ export const AuditPointSetupView: React.FC<AuditPointSetupViewProps> = ({ isAdmi
       )) return false;
       return true;
     });
-  }, [checkpoints, search, filterSection, filterCriticality, filterActive]);
+  }, [checkpoints, search, filterSection, sectionFilterOptions, filterCriticality, filterActive]);
 
   const activeCount = checkpoints.filter((c) => c.active).length;
 
@@ -1042,7 +1114,11 @@ export const AuditPointSetupView: React.FC<AuditPointSetupViewProps> = ({ isAdmi
           className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-700 focus:border-indigo-500 focus:outline-none"
         >
           <option value="ALL">All Sections</option>
-          {sections.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          {sectionFilterOptions.map((s) => (
+            <option key={s.value} value={s.value}>
+              {s.label}
+            </option>
+          ))}
         </select>
 
         {/* Criticality Filter */}
