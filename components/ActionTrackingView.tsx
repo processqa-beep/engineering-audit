@@ -311,6 +311,10 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
 
   const isAdmin = currentUser?.role === 'Admin' || currentUser?.role === 'QA';
   const isStrictAdmin = currentUser?.role === 'Admin';
+  const canVerifyAndClose =
+    currentUser?.role === 'Admin' ||
+    currentUser?.role === 'Auditor' ||
+    currentUser?.role === 'QA';
 
   const allDepartmentOptions = useMemo(() => {
     return Array.from(
@@ -528,10 +532,10 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
     if (!editingAction) return;
     setModalError(null);
 
-    // 1. STRICT ROLE GUARD: Engineering / non-Admin users CANNOT set status to Verified & Closed
-    if (newStatus === 'Closed' && !isStrictAdmin) {
+    // 1. STRICT ROLE GUARD: Engineering & Viewer users CANNOT set status to Verified & Closed (Admin, Auditor & QA only)
+    if (newStatus === 'Closed' && !canVerifyAndClose) {
       const msg =
-        'Access Denied: Engineering team cannot mark a point as "Verified in Actual & Closed". Please select "Pending Verification" so Admin can inspect and close it.';
+        'Access Denied: Engineering and Viewer roles cannot mark a point as "Verified in Actual & Closed". Please select "Pending Verification" so Admin or Auditor can inspect and close it.';
       setModalError(msg);
       alert(msg);
       return;
@@ -592,8 +596,8 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
         (allowCloseWithoutPhoto && !newClosurePhoto
           ? 'Physically inspected on shop floor and verified by Admin (approved without after photo).'
           : 'Physically inspected on shop floor and verified.');
-    } else if (newStatus === 'In Progress' && editingAction.status === 'Pending Verification' && isStrictAdmin) {
-      updates.adminVerificationRemarks = newAdminRemarks || 'Returned by Admin for re-work.';
+    } else if (newStatus === 'In Progress' && editingAction.status === 'Pending Verification' && canVerifyAndClose) {
+      updates.adminVerificationRemarks = newAdminRemarks || 'Returned after verification review for re-work.';
     }
 
     // Match audit, result, and exact Auditor email who conducted the audit
@@ -1142,7 +1146,7 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
                         </div>
                       </div>
                     </div>
-                    {isStrictAdmin && (
+                    {canVerifyAndClose && (
                       <button
                         type="button"
                         onClick={() => {
@@ -1431,13 +1435,13 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
 
                     <div className="flex items-center space-x-3 shrink-0 self-end sm:self-center">
                       {/* Department-Protected Action Button */}
-                      {act.status === 'Closed' && !isStrictAdmin ? (
+                      {act.status === 'Closed' && !canVerifyAndClose ? (
                         <div
                           className="px-3 py-1.5 bg-emerald-50 text-emerald-700 rounded-xl text-[11px] font-bold border border-emerald-200 flex items-center space-x-1.5"
-                          title="Verified & Closed by Admin"
+                          title="Verified & Closed by Admin / Auditor"
                         >
                           <Lock className="w-3 h-3 text-emerald-600" />
-                          <span>Closed (Admin Verified)</span>
+                          <span>Closed (Verified)</span>
                         </div>
                       ) : hasPermission ? (
                         <button
@@ -1445,7 +1449,7 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
                           className={`px-4 py-2 text-white rounded-xl text-xs font-extrabold transition shadow-md flex items-center space-x-1.5 cursor-pointer ${
                             act.status === 'Closed'
                               ? 'bg-slate-700 hover:bg-slate-600 shadow-slate-600/20'
-                              : act.status === 'Pending Verification' && isStrictAdmin
+                              : act.status === 'Pending Verification' && canVerifyAndClose
                               ? 'bg-emerald-600 hover:bg-emerald-500 shadow-emerald-500/20'
                               : 'bg-indigo-600 hover:bg-indigo-500 shadow-indigo-500/20'
                           }`}
@@ -1455,7 +1459,7 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
                               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
                               <span>View / Edit Closure</span>
                             </>
-                          ) : act.status === 'Pending Verification' && isStrictAdmin ? (
+                          ) : act.status === 'Pending Verification' && canVerifyAndClose ? (
                             <>
                               <ShieldCheck className="w-3.5 h-3.5" />
                               <span>Verify &amp; Close</span>
@@ -1686,14 +1690,14 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
                     <option value="Open">Open</option>
                     <option value="In Progress">In Progress</option>
                     <option value="Pending Verification">Pending Verification (Awaiting Shop-Floor Check)</option>
-                    {isStrictAdmin && (
-                      <option value="Closed">Verified in Actual &amp; Closed ✓ (Admin Only)</option>
+                    {canVerifyAndClose && (
+                      <option value="Closed">Verified in Actual &amp; Closed ✓ (Admin / Auditor)</option>
                     )}
                     <option value="Overdue">Overdue</option>
                   </select>
-                  {!isStrictAdmin && (
+                  {!canVerifyAndClose && (
                     <span className="text-[10px] text-amber-700 font-semibold block mt-1">
-                      Submit as &ldquo;Pending Verification&rdquo; with After Photo. Only Admin can physically verify &amp; mark Closed.
+                      Submit as &ldquo;Pending Verification&rdquo; with After Photo. Only Admin or Auditor can physically verify &amp; mark Closed.
                     </span>
                   )}
                 </div>
@@ -1841,8 +1845,8 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
                 />
               </div>
 
-              {/* Admin Shop-Floor Physical Verification Remarks */}
-              {(isStrictAdmin || Boolean(editingAction.adminVerificationRemarks) || Boolean(editingAction.verifiedBy)) && (
+              {/* Admin / Auditor Shop-Floor Physical Verification Remarks */}
+              {(canVerifyAndClose || Boolean(editingAction.adminVerificationRemarks) || Boolean(editingAction.verifiedBy)) && (
                 <div className="bg-indigo-50/70 p-3.5 rounded-2xl border border-indigo-200 space-y-2">
                   <div className="flex items-center space-x-2">
                     <ShieldCheck className="w-4 h-4 text-indigo-700" />
@@ -1850,7 +1854,7 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
                       Shop-Floor Physical Verification &amp; Sign-off
                     </span>
                   </div>
-                  {isStrictAdmin ? (
+                  {canVerifyAndClose ? (
                     <div>
                       <label className="text-indigo-900 font-bold block mb-1 text-[11px]">
                         Physical Verification Remarks / Shop-Floor Findings
