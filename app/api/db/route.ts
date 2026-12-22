@@ -191,7 +191,7 @@ async function getPlantStructureFromSupabase(checkpointsData?: any[]) {
   return null;
 }
 
-// ── ACTION ENRICHMENT WITH AUDIT_RESULTS (PHOTOS, SPEC, ACTUAL VALUE) ───────
+// ── ACTION ENRICHMENT WITH AUDIT_RESULTS & AUDITOR EMAIL ────────────────────
 async function enrichActionsWithAuditResults(actionsList: any[]): Promise<any[]> {
   if (!actionsList || actionsList.length === 0) return actionsList || [];
   try {
@@ -201,22 +201,50 @@ async function enrichActionsWithAuditResults(actionsList: any[]): Promise<any[]>
     if (uniqueAuditIds.length === 0) return actionsList;
 
     const allResRows: any[] = [];
+    const allAuditRows: any[] = [];
     // Query in chunks of 40 audit_ids so URL length and 1000-row cap never truncate results
     for (let i = 0; i < uniqueAuditIds.length; i += 40) {
       const chunk = uniqueAuditIds.slice(i, i + 40);
-      const { data: resRows } = await supabase
-        .from('audit_results')
-        .select(
-          'audit_id, component_name, checkpoint_text, status, observation_notes, photo_url, standard_parameter, actual_value'
-        )
-        .in('audit_id', chunk)
-        .limit(5000);
-      if (resRows && resRows.length > 0) {
-        allResRows.push(...resRows);
-      }
+      const [resQ, audQ] = await Promise.all([
+        supabase
+          .from('audit_results')
+          .select(
+            'audit_id, component_name, checkpoint_text, status, observation_notes, photo_url, standard_parameter, actual_value'
+          )
+          .in('audit_id', chunk)
+          .limit(5000),
+        supabase
+          .from('audits')
+          .select('audit_id, auditor_id, auditor_name')
+          .in('audit_id', chunk),
+      ]);
+      if (resQ.data && resQ.data.length > 0) allResRows.push(...resQ.data);
+      if (audQ.data && audQ.data.length > 0) allAuditRows.push(...audQ.data);
     }
 
-    if (allResRows.length === 0) return actionsList;
+    const { data: empRows } = await supabase.from('employees').select('id, name, email');
+    const employeesList = empRows || [];
+    const norm = (v?: string | null) => (v || '').trim().toLowerCase();
+
+    const auditById = new Map<string, any>();
+    allAuditRows.forEach((au: any) => auditById.set(au.audit_id, au));
+
+    const resolveAuditorEmail = (auditorId?: string, auditorName?: string): string | undefined => {
+      if (auditorId) {
+        const byId = employeesList.find((e: any) => e.id === auditorId && e.email);
+        if (byId?.email) return byId.email.trim().toLowerCase();
+      }
+      const cleanName = norm(auditorName);
+      if (cleanName) {
+        const exact = employeesList.find((e: any) => norm(e.name) === cleanName && e.email);
+        if (exact?.email) return exact.email.trim().toLowerCase();
+        const partial = employeesList.find(
+          (e: any) => e.email && (norm(e.name).includes(cleanName) || cleanName.includes(norm(e.name)))
+        );
+        if (partial?.email) return partial.email.trim().toLowerCase();
+      }
+      return undefined;
+    };
 
     const byAudit = new Map<string, any[]>();
     allResRows.forEach((r: any) => {
@@ -225,46 +253,52 @@ async function enrichActionsWithAuditResults(actionsList: any[]): Promise<any[]>
       byAudit.set(r.audit_id, list);
     });
 
-    const norm = (v?: string | null) => (v || '').trim().toLowerCase();
-
     return actionsList.map((act: any) => {
+      const audMeta = auditById.get(act.audit_id);
+      const resolvedAuditorName = audMeta?.auditor_name || act.auditor_name || undefined;
+      const resolvedAuditorEmail =
+        act.auditor_email ||
+        resolveAuditorEmail(audMeta?.auditor_id, resolvedAuditorName) ||
+        undefined;
+
       const candidates = byAudit.get(act.audit_id) || [];
-      if (candidates.length === 0) return act;
-
-      const aCp = norm(act.checkpoint_text);
-      const aComp = norm(act.component_name);
-      const aObs = norm(act.observation);
-
       let best: any = null;
       let bestScore = -1;
 
-      for (const r of candidates) {
-        const rCp = norm(r.checkpoint_text);
-        const rComp = norm(r.component_name);
-        const rObs = norm(r.observation_notes);
-        const cpMatched = Boolean(aCp && rCp && aCp === rCp);
-        const compMatched = Boolean(aComp && rComp && aComp === rComp);
+      if (candidates.length > 0) {
+        const aCp = norm(act.checkpoint_text);
+        const aComp = norm(act.component_name);
+        const aObs = norm(act.observation);
 
-        if (!cpMatched) continue;
+        for (const r of candidates) {
+          const rCp = norm(r.checkpoint_text);
+          const rComp = norm(r.component_name);
+          const rObs = norm(r.observation_notes);
+          const cpMatched = Boolean(aCp && rCp && aCp === rCp);
+          const compMatched = Boolean(aComp && rComp && aComp === rComp);
 
-        let score = 4; // checkpoint text match
-        if (compMatched) score += 8;
-        if (aObs && rObs && (aObs === rObs || aObs.includes(rObs) || rObs.includes(aObs))) score += 6;
-        if (r.status === 'NG') score += 2;
-        if (r.photo_url) score += 3;
+          if (!cpMatched) continue;
 
-        if (score > bestScore) {
-          bestScore = score;
-          best = r;
+          let score = 4; // checkpoint text match
+          if (compMatched) score += 8;
+          if (aObs && rObs && (aObs === rObs || aObs.includes(rObs) || rObs.includes(aObs))) score += 6;
+          if (r.status === 'NG') score += 2;
+          if (r.photo_url) score += 3;
+
+          if (score > bestScore) {
+            bestScore = score;
+            best = r;
+          }
         }
       }
 
-      if (!best) return act;
       return {
         ...act,
-        photo_url: act.photo_url || best.photo_url || null,
-        standard_parameter: act.standard_parameter || best.standard_parameter || undefined,
-        actual_value: act.actual_value || best.actual_value || undefined,
+        auditor_name: resolvedAuditorName,
+        auditor_email: resolvedAuditorEmail,
+        photo_url: act.photo_url || best?.photo_url || null,
+        standard_parameter: act.standard_parameter || best?.standard_parameter || undefined,
+        actual_value: act.actual_value || best?.actual_value || undefined,
       };
     });
   } catch (err) {

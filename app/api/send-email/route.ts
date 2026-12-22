@@ -325,20 +325,21 @@ export async function POST(req: NextRequest) {
         </html>
       `;
     } else if (!htmlContent && header) {
-      // When actions array is provided (department-specific routing), display ONLY those actions!
+      // Display deviations grouped department-wise in a single consolidated email (or single department if scoped)
       const itemsToDisplay = (actions && actions.length > 0)
         ? actions
         : ((results || []).filter((r: any) => r.status === 'NG' || r.status === 'Observation'));
 
-      const deviationRows = itemsToDisplay.map((item: any, idx: number) => {
-        // Find matching audit result for extra context if needed
+      const renderDeviationRow = (item: any, sr: number, cidPrefix: string, idx: number) => {
         const matchingResult = (results || []).find(
           (r: any) =>
-            (r.checkpointText && item.checkpointText && r.checkpointText.trim() === item.checkpointText.trim()) ||
+            (r.checkpointText &&
+              item.checkpointText &&
+              r.checkpointText.trim() === item.checkpointText.trim() &&
+              (!item.componentName || !r.componentName || r.componentName.trim() === item.componentName.trim())) ||
             (r.checkpointId && item.checkpointId && r.checkpointId === item.checkpointId)
         ) || {};
 
-        const sr = idx + 1;
         const component = item.componentName || item.comp || matchingResult.componentName || '-';
         const checkpoint = item.checkpointText || item.ck || matchingResult.checkpointText || '-';
         const stdParam = item.standardParameter || matchingResult.standardParameter || '-';
@@ -351,15 +352,15 @@ export async function POST(req: NextRequest) {
         const pUrl = item.photoUrl || matchingResult.photoUrl;
         if (pUrl) {
           if (pUrl.startsWith('data:image')) {
-            const cid = `photo_sr_${sr}`;
+            const cid = `${cidPrefix}_sr_${sr}`;
             const parts = pUrl.split(';base64,');
             const mime = parts[0].split(':')[1] || 'image/jpeg';
             const buffer = Buffer.from(parts[1], 'base64');
             emailAttachments.push({
-              filename: `Audit_${header.auditId}_Deviation_Sr${sr}.jpg`,
+              filename: `Audit_${header.auditId}_${cidPrefix}_Sr${sr}.jpg`,
               content: buffer,
               contentType: mime,
-              cid: cid,
+              cid,
             });
             photoHtml = `
               <a href="cid:${cid}" target="_blank" title="Click to view full image">
@@ -388,7 +389,73 @@ export async function POST(req: NextRequest) {
             <td style="padding: 8px 6px; border: 1px solid #cbd5e1; text-align: center;">${photoHtml}</td>
           </tr>
         `;
-      }).join('');
+      };
+
+      // Group deviations department-wise
+      const deptGroupMap = new Map<string, any[]>();
+      itemsToDisplay.forEach((item: any) => {
+        const deptName = (item.responsibleDepartment || department || 'General Engineering').trim() || 'General Engineering';
+        if (!deptGroupMap.has(deptName)) deptGroupMap.set(deptName, []);
+        deptGroupMap.get(deptName)!.push(item);
+      });
+      const deptGroups = Array.from(deptGroupMap.entries());
+
+      const deptSummaryRowsHtml = deptGroups
+        .map(([deptName, deptItems], gIdx) => {
+          const fprLeads = Array.from(
+            new Set(deptItems.map((d: any) => (d.responsiblePerson || '').trim()).filter(Boolean))
+          ).join(', ') || `${deptName} Lead`;
+          const hodNames = Array.from(
+            new Set(deptItems.map((d: any) => (d.ccPerson || '').trim()).filter(Boolean))
+          ).join(', ') || '-';
+          return `
+            <tr style="background-color: ${gIdx % 2 === 1 ? '#f8fafc' : '#ffffff'}; font-size: 12px;">
+              <td style="padding: 7px 10px; border: 1px solid #cbd5e1; font-weight: bold; color: #1a5276;">${deptName}</td>
+              <td style="padding: 7px 10px; border: 1px solid #cbd5e1; color: #0f172a; font-weight: 600;">${fprLeads}</td>
+              <td style="padding: 7px 10px; border: 1px solid #cbd5e1; color: #475569;">${hodNames}</td>
+              <td style="padding: 7px 10px; border: 1px solid #cbd5e1; text-align: center; font-weight: bold; color: #dc2626;">${deptItems.length}</td>
+            </tr>
+          `;
+        })
+        .join('');
+
+      const departmentSectionsHtml = deptGroups
+        .map(([deptName, deptItems], gIdx) => {
+          const fprLeads = Array.from(
+            new Set(deptItems.map((d: any) => (d.responsiblePerson || '').trim()).filter(Boolean))
+          ).join(', ');
+          const cidPrefix = `dept${gIdx + 1}`;
+          const rowsHtml = deptItems
+            .map((item: any, idx: number) => renderDeviationRow(item, idx + 1, cidPrefix, idx))
+            .join('');
+
+          return `
+            <div style="margin-top: 22px; margin-bottom: 20px;">
+              <div style="background-color: #1e3a5f; color: #ffffff; padding: 9px 14px; border-radius: 6px 6px 0 0; font-size: 13px; font-weight: bold;">
+                ${deptGroups.length > 1 ? `${gIdx + 1}. ` : ''}${deptName} Department — ${deptItems.length} Deviation${deptItems.length > 1 ? 's' : ''}${fprLeads ? ` &nbsp;|&nbsp; <span style="font-weight: normal; color: #bae6fd;">FPR: ${fprLeads}</span>` : ''}
+              </div>
+              <table class="dev-table" style="margin-top: 0;">
+                <thead>
+                  <tr>
+                    <th style="width: 25px; text-align: center;">Sr.</th>
+                    <th>Component</th>
+                    <th>Checkpoint</th>
+                    <th>Standard Parameter</th>
+                    <th>Actual Value</th>
+                    <th>Recommended Action</th>
+                    <th>Remarks</th>
+                    <th>Potential Impact</th>
+                    <th style="text-align: center; width: 130px;">Photo / Evidence</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${rowsHtml}
+                </tbody>
+              </table>
+            </div>
+          `;
+        })
+        .join('');
 
       const formatISTDate = (dateVal?: string, timeVal?: string): string => {
         if (!dateVal) return new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
@@ -420,14 +487,14 @@ export async function POST(req: NextRequest) {
           <style>
             body { font-family: Calibri, Arial, Helvetica, sans-serif; font-size: 14px; color: #1e293b; line-height: 1.5; background-color: #ffffff; margin: 0; padding: 20px; }
             .container { max-width: 980px; margin: 0 auto; }
-            .info-card { background-color: #ebf5fb; border: 1px solid #d4e6f1; border-radius: 8px; padding: 18px 22px; margin: 16px 0 24px 0; }
+            .info-card { background-color: #ebf5fb; border: 1px solid #d4e6f1; border-radius: 8px; padding: 18px 22px; margin: 16px 0 20px 0; }
             .info-table { width: 100%; border-collapse: collapse; font-size: 13px; }
             .info-table td { padding: 6px 6px; }
             .info-lbl { color: #566573; font-weight: bold; width: 16%; }
             .info-val { color: #17202a; width: 34%; }
             .heading { font-size: 15px; font-weight: bold; color: #1a5276; margin: 0 0 12px 0; }
-            .sub-heading { font-size: 15px; font-weight: bold; color: #1a5276; margin: 24px 0 10px 0; }
-            .dev-table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 10px; margin-bottom: 20px; }
+            .sub-heading { font-size: 15px; font-weight: bold; color: #1a5276; margin: 18px 0 10px 0; }
+            .dev-table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 10px; margin-bottom: 16px; }
             .dev-table th { background-color: #1a5276; color: #ffffff; padding: 8px 8px; text-align: left; font-weight: bold; border: 1px solid #1a5276; font-size: 12px; }
             .portal-btn { display: inline-block; background-color: #0284c7; color: #ffffff !important; padding: 12px 28px; text-decoration: none; border-radius: 6px; font-weight: bold; font-size: 14px; }
           </style>
@@ -435,7 +502,7 @@ export async function POST(req: NextRequest) {
         <body>
           <div class="container">
             <p style="margin-top: 0;">Dear Team,</p>
-            <p>Please review the following deviations identified during today's Engineering Audit. Kindly take the necessary corrective action and ensure timely closure of the identified points.</p>
+            <p>Please review the department-wise deviations identified during today's Engineering Audit. Concerned FPR leads are requested to take corrective action and upload closure details with after-action photos in the portal.</p>
 
             <div class="info-card">
               <div class="heading">Audit Information</div>
@@ -454,30 +521,31 @@ export async function POST(req: NextRequest) {
                 </tr>
                 <tr>
                   <td class="info-lbl">Line / Machine</td>
-                  <td class="info-val" colspan="3">${lineEquip}</td>
+                  <td class="info-val">${lineEquip}</td>
+                  <td class="info-lbl">Total Deviations</td>
+                  <td class="info-val" style="font-weight: bold; color: #dc2626;">${itemsToDisplay.length} Point${itemsToDisplay.length > 1 ? 's' : ''} across ${deptGroups.length} Dept${deptGroups.length > 1 ? 's' : ''}</td>
                 </tr>
               </table>
             </div>
 
-            <div class="sub-heading">Engineering Audit Deviation Summary${department ? ` (${department} Department)` : ''}</div>
-            <table class="dev-table">
+            ${deptGroups.length > 1 ? `
+            <div class="sub-heading">Department-Wise Deviation Summary</div>
+            <table class="dev-table" style="margin-bottom: 20px;">
               <thead>
                 <tr>
-                  <th style="width: 25px; text-align: center;">Sr.</th>
-                  <th>Component</th>
-                  <th>Checkpoint</th>
-                  <th>Standard Parameter</th>
-                  <th>Actual Value</th>
-                  <th>Recommended Action</th>
-                  <th>Remarks</th>
-                  <th>Potential Impact</th>
-                  <th style="text-align: center; width: 130px;">Photo / Evidence</th>
+                  <th>Department</th>
+                  <th>FPR Lead (TO)</th>
+                  <th>HOD CC</th>
+                  <th style="text-align: center; width: 110px;">Open Points</th>
                 </tr>
               </thead>
               <tbody>
-                ${deviationRows}
+                ${deptSummaryRowsHtml}
               </tbody>
             </table>
+            ` : ''}
+
+            ${departmentSectionsHtml}
 
             <div style="text-align: center; margin: 30px 0;">
               <a href="https://brl-engineering-audit.vercel.app/?tab=actions" class="portal-btn" style="color: #ffffff !important;">
@@ -486,9 +554,7 @@ export async function POST(req: NextRequest) {
             </div>
 
             <p style="color: #334155; font-size: 13px;">
-              Kindly review the above engineering observations and ensure that the necessary corrective actions are completed within the specified timeline.
-              <br/><br/>
-              Please update the corrective action and closure status in the BRL Engineering Audit System after completion.
+              Kindly review your department's engineering observations above and ensure timely closure with RCA, CAPA, and after-action photos in the BRL Engineering Audit System.
             </p>
 
             <p style="margin-top: 25px; color: #1e293b; font-size: 13px;">
@@ -501,7 +567,7 @@ export async function POST(req: NextRequest) {
       `;
     }
 
-    // Format Subject: ENGINEERING AUDIT DEVIATION – Instrumentation – BL#1 – Line Equipment (18-Aug-2026 at 07:18)
+    // Format Subject: ENGINEERING AUDIT DEVIATIONS – BL#1 – Mechanical, Electrical (18-Aug-2026 at 07:18)
     const auditDt = header?.date ? new Date(header.date) : new Date();
     const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     const day = String(auditDt.getDate()).padStart(2, '0');
@@ -510,7 +576,18 @@ export async function POST(req: NextRequest) {
     const tm = header?.time || auditDt.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
     const formattedDateTime = `${day}-${mon}-${yr} at ${tm}`;
     const lineEquip = `${header?.lineName || header?.lineId || 'Line'}${header?.equipmentName ? ` – ${header.equipmentName}` : ''}`;
-    const deptTag = department ? ` – ${department}` : '';
+    const uniqueDeptsFromActions = Array.from(
+      new Set(
+        ((actions || []) as any[])
+          .map((a: any) => (a.responsibleDepartment || '').trim())
+          .filter(Boolean)
+      )
+    );
+    const deptTag = department
+      ? ` – ${department}`
+      : uniqueDeptsFromActions.length > 0
+      ? ` – ${uniqueDeptsFromActions.join(', ')}`
+      : '';
     const finalSubject = subject || `ENGINEERING AUDIT DEVIATION${deptTag} – ${lineEquip} (${formattedDateTime})`;
 
     // Configure transporter
@@ -565,7 +642,7 @@ export async function POST(req: NextRequest) {
     }
 
     // Automatically CC the logged in Auditor who submitted the audit
-    const auditorMail = (body.auditorEmail || header?.auditorEmail || '').trim().toLowerCase();
+    const auditorMail = (body.auditorEmail || header?.auditorEmail || actionClosure?.auditorEmail || '').trim().toLowerCase();
     if (auditorMail) {
       const hasAuditor =
         toRecipients.some((e: string) => e.toLowerCase() === auditorMail) ||

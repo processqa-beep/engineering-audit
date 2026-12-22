@@ -178,6 +178,8 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
   const [newPreventiveAction, setNewPreventiveAction] = useState<string>('');
   const [newRemarks, setNewRemarks] = useState<string>('');
   const [newClosurePhoto, setNewClosurePhoto] = useState<string>('');
+  const [allowCloseWithoutPhoto, setAllowCloseWithoutPhoto] = useState<boolean>(false);
+  const [modalError, setModalError] = useState<string | null>(null);
   const [newAdminRemarks, setNewAdminRemarks] = useState<string>('');
   const [activePhotoModal, setActivePhotoModal] = useState<string | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
@@ -445,6 +447,8 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
     setNewPreventiveAction(act.preventiveAction || '');
     setNewRemarks(act.closureRemark || '');
     setNewClosurePhoto(act.closurePhotoUrl || '');
+    setAllowCloseWithoutPhoto(false);
+    setModalError(null);
     setNewAdminRemarks(act.adminVerificationRemarks || '');
   };
 
@@ -512,6 +516,7 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
           ctx.drawImage(img, 0, 0, w, h);
           const compressed = canvas.toDataURL('image/jpeg', 0.45);
           setNewClosurePhoto(compressed);
+          setModalError(null);
         }
       };
       img.src = rawDataUrl;
@@ -521,6 +526,36 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
 
   const handleSaveStatusUpdate = async () => {
     if (!editingAction) return;
+    setModalError(null);
+
+    // 1. STRICT ROLE GUARD: Engineering / non-Admin users CANNOT set status to Verified & Closed
+    if (newStatus === 'Closed' && !isStrictAdmin) {
+      const msg =
+        'Access Denied: Engineering team cannot mark a point as "Verified in Actual & Closed". Please select "Pending Verification" so Admin can inspect and close it.';
+      setModalError(msg);
+      alert(msg);
+      return;
+    }
+
+    // 2. MANDATORY AFTER PHOTO CHECK: Required on resolution/closure (Admin may explicitly override for special cases)
+    const requiresAfterPhoto = newStatus === 'Pending Verification' || newStatus === 'Closed';
+    if (requiresAfterPhoto && !newClosurePhoto) {
+      if (!isStrictAdmin) {
+        const msg =
+          'After Photo Required: Please upload an After Photo / Closure Evidence before submitting for verification or closure.';
+        setModalError(msg);
+        alert(msg);
+        return;
+      }
+      if (!allowCloseWithoutPhoto) {
+        const msg =
+          'After Photo is missing! Please upload an After Photo / Closure Evidence, OR check "Admin Exception: Allow verify & close without After Photo" if passing without photo in a special case.';
+        setModalError(msg);
+        alert(msg);
+        return;
+      }
+    }
+
     setSaving(true);
 
     const updates: Partial<ActionItem> = {
@@ -552,14 +587,34 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
       updates.closedBy = currentUser?.name || 'Admin';
       updates.verifiedBy = currentUser?.name || 'Admin';
       updates.verifiedDate = new Date().toISOString().substring(0, 10);
-      updates.adminVerificationRemarks = newAdminRemarks || 'Physically inspected on shop floor and verified.';
-    } else if (newStatus === 'In Progress' && editingAction.status === 'Pending Verification' && isAdmin) {
+      updates.adminVerificationRemarks =
+        newAdminRemarks ||
+        (allowCloseWithoutPhoto && !newClosurePhoto
+          ? 'Physically inspected on shop floor and verified by Admin (approved without after photo).'
+          : 'Physically inspected on shop floor and verified.');
+    } else if (newStatus === 'In Progress' && editingAction.status === 'Pending Verification' && isStrictAdmin) {
       updates.adminVerificationRemarks = newAdminRemarks || 'Returned by Admin for re-work.';
     }
 
-    // Match audit & result accurately for richer email notifications & photos
-    const matchedAudit = StorageEngine.getAudits().find((a) => a.auditId === editingAction.auditId);
+    // Match audit, result, and exact Auditor email who conducted the audit
     const norm = (s?: string | null) => (s || '').trim().toLowerCase();
+    const matchedAudit = StorageEngine.getAudits().find((a) => a.auditId === editingAction.auditId);
+    const allEmpList = employees.length > 0 ? employees : StorageEngine.getEmployees();
+    const auditAuditorName = matchedAudit?.auditorName || '';
+    const auditAuditorId = matchedAudit?.auditorId || '';
+    const matchedAuditorEmp: Employee | undefined =
+      (auditAuditorId ? allEmpList.find((e) => e.id === auditAuditorId && e.email) : undefined) ||
+      (auditAuditorName ? allEmpList.find((e) => norm(e.name) === norm(auditAuditorName) && e.email) : undefined) ||
+      (auditAuditorName
+        ? allEmpList.find(
+            (e) => e.email && (norm(e.name).includes(norm(auditAuditorName)) || norm(auditAuditorName).includes(norm(e.name)))
+          )
+        : undefined);
+    const resolvedAuditorEmail =
+      (editingAction.auditorEmail || matchedAudit?.auditorEmail || matchedAuditorEmp?.email || '')
+        .trim()
+        .toLowerCase();
+
     const matchedResult =
       auditResults.find(
         (r) =>
@@ -584,7 +639,8 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
       ...editingAction,
       ...updates,
       photoUrl: editingAction.photoUrl || matchedResult?.photoUrl || undefined,
-      auditorName: matchedAudit?.auditorName || editingAction.auditorEmail || 'Auditor',
+      auditorName: auditAuditorName || editingAction.auditorEmail || 'Auditor',
+      auditorEmail: resolvedAuditorEmail || undefined,
     };
 
     // 1. Instantly update React local state so UI updates immediately without lag
@@ -599,18 +655,22 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
       new Set(
         [updates.assignedEmail || editingAction.assignedEmail, 'mehul.chikhaliya@borosil.com']
           .filter(Boolean)
-          .flatMap((c) => (c || '').split(',').map((x) => x.trim()).filter(Boolean))
+          .flatMap((c) => (c || '').split(',').map((x: string) => x.trim().toLowerCase()).filter(Boolean))
       )
     );
     const ccList = Array.from(
       new Set(
-        [updates.ccEmail || editingAction.ccEmail, editingAction.auditorEmail, 'process.qa@borosil.com']
+        [
+          updates.ccEmail || editingAction.ccEmail,
+          resolvedAuditorEmail,
+          'process.qa@borosil.com',
+        ]
           .filter(Boolean)
-          .flatMap((c) => (c || '').split(',').map((x) => x.trim()).filter(Boolean))
+          .flatMap((c) => (c || '').split(',').map((x: string) => x.trim().toLowerCase()).filter(Boolean))
       )
     );
 
-    // 3. Dispatch email notifications
+    // 3. Dispatch email notifications (include auditorEmail explicitly on BOTH Verification & Closure mails)
     if (newStatus === 'Pending Verification') {
       fetch('/api/send-email', {
         method: 'POST',
@@ -618,6 +678,7 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
         body: JSON.stringify({
           to: toList,
           cc: ccList,
+          auditorEmail: resolvedAuditorEmail || undefined,
           type: 'ACTION_PENDING_VERIFICATION',
           actionClosure: emailPayloadAction,
           subject: `[VERIFICATION REQUIRED] Action Resolved: ${editingAction.componentName} (Audit #${editingAction.auditId}) - Awaiting Admin Shop-Floor Verification`,
@@ -630,6 +691,7 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
         body: JSON.stringify({
           to: toList,
           cc: ccList,
+          auditorEmail: resolvedAuditorEmail || undefined,
           type: 'ACTION_CLOSURE',
           actionClosure: emailPayloadAction,
           subject: `[ACTION CLOSED & VERIFIED] ${editingAction.componentName} - ${editingAction.lineName || editingAction.sectionName} (Audit #${editingAction.auditId})`,
@@ -1080,7 +1142,7 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
                         </div>
                       </div>
                     </div>
-                    {(isAdmin || hasPermission) && (
+                    {isStrictAdmin && (
                       <button
                         type="button"
                         onClick={() => {
@@ -1369,13 +1431,21 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
 
                     <div className="flex items-center space-x-3 shrink-0 self-end sm:self-center">
                       {/* Department-Protected Action Button */}
-                      {hasPermission ? (
+                      {act.status === 'Closed' && !isStrictAdmin ? (
+                        <div
+                          className="px-3 py-1.5 bg-emerald-50 text-emerald-700 rounded-xl text-[11px] font-bold border border-emerald-200 flex items-center space-x-1.5"
+                          title="Verified & Closed by Admin"
+                        >
+                          <Lock className="w-3 h-3 text-emerald-600" />
+                          <span>Closed (Admin Verified)</span>
+                        </div>
+                      ) : hasPermission ? (
                         <button
                           onClick={() => handleOpenStatusModal(act)}
                           className={`px-4 py-2 text-white rounded-xl text-xs font-extrabold transition shadow-md flex items-center space-x-1.5 cursor-pointer ${
                             act.status === 'Closed'
                               ? 'bg-slate-700 hover:bg-slate-600 shadow-slate-600/20'
-                              : act.status === 'Pending Verification'
+                              : act.status === 'Pending Verification' && isStrictAdmin
                               ? 'bg-emerald-600 hover:bg-emerald-500 shadow-emerald-500/20'
                               : 'bg-indigo-600 hover:bg-indigo-500 shadow-indigo-500/20'
                           }`}
@@ -1385,15 +1455,20 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
                               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
                               <span>View / Edit Closure</span>
                             </>
-                          ) : act.status === 'Pending Verification' ? (
+                          ) : act.status === 'Pending Verification' && isStrictAdmin ? (
                             <>
                               <ShieldCheck className="w-3.5 h-3.5" />
                               <span>Verify &amp; Close</span>
                             </>
+                          ) : act.status === 'Pending Verification' ? (
+                            <>
+                              <Wrench className="w-3.5 h-3.5" />
+                              <span>Update Submission</span>
+                            </>
                           ) : (
                             <>
                               <Wrench className="w-3.5 h-3.5" />
-                              <span>Update RCA / Close</span>
+                              <span>Update RCA / Submit</span>
                             </>
                           )}
                         </button>
@@ -1602,15 +1677,25 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
                   </label>
                   <select
                     value={newStatus}
-                    onChange={(e) => setNewStatus(e.target.value as any)}
+                    onChange={(e) => {
+                      setNewStatus(e.target.value as any);
+                      setModalError(null);
+                    }}
                     className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-900 focus:outline-none focus:border-indigo-500 shadow-xs cursor-pointer"
                   >
                     <option value="Open">Open</option>
                     <option value="In Progress">In Progress</option>
                     <option value="Pending Verification">Pending Verification (Awaiting Shop-Floor Check)</option>
-                    <option value="Closed">Verified in Actual &amp; Closed ✓</option>
+                    {isStrictAdmin && (
+                      <option value="Closed">Verified in Actual &amp; Closed ✓ (Admin Only)</option>
+                    )}
                     <option value="Overdue">Overdue</option>
                   </select>
+                  {!isStrictAdmin && (
+                    <span className="text-[10px] text-amber-700 font-semibold block mt-1">
+                      Submit as &ldquo;Pending Verification&rdquo; with After Photo. Only Admin can physically verify &amp; mark Closed.
+                    </span>
+                  )}
                 </div>
 
                 <div>
@@ -1666,10 +1751,15 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
                 />
               </div>
 
-              {/* Upload After Photo (Closure Evidence) */}
-              <div className="pt-2 border-t border-slate-100">
-                <label className="text-slate-700 font-bold block mb-1.5">
-                  Upload After Photo / Closure Evidence
+              {/* Upload After Photo (Closure Evidence — Mandatory on Verification/Closure) */}
+              <div className="pt-2 border-t border-slate-100 space-y-2">
+                <label className="text-slate-700 font-bold flex items-center justify-between">
+                  <span>
+                    Upload After Photo / Closure Evidence{' '}
+                    {(newStatus === 'Pending Verification' || newStatus === 'Closed') && (
+                      <span className="text-rose-600 font-black">* (Mandatory)</span>
+                    )}
+                  </span>
                 </label>
                 <div className="flex items-center space-x-3">
                   {newClosurePhoto ? (
@@ -1721,6 +1811,22 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
                     </label>
                   </div>
                 </div>
+
+                {/* Admin Exception Toggle when closing/verifying without After Photo */}
+                {isStrictAdmin && !newClosurePhoto && (newStatus === 'Closed' || newStatus === 'Pending Verification') && (
+                  <label className="flex items-center space-x-2 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 text-[11px] font-bold text-amber-900 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={allowCloseWithoutPhoto}
+                      onChange={(e) => {
+                        setAllowCloseWithoutPhoto(e.target.checked);
+                        setModalError(null);
+                      }}
+                      className="w-4 h-4 rounded text-amber-600 focus:ring-amber-500"
+                    />
+                    <span>Admin Exception: Allow verifying / closing this point without After Photo</span>
+                  </label>
+                )}
               </div>
 
               {/* Maintenance Remarks / SAP Order */}
@@ -1736,7 +1842,7 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
               </div>
 
               {/* Admin Shop-Floor Physical Verification Remarks */}
-              {(isAdmin || newStatus === 'Closed' || Boolean(editingAction.adminVerificationRemarks) || Boolean(editingAction.verifiedBy)) && (
+              {(isStrictAdmin || Boolean(editingAction.adminVerificationRemarks) || Boolean(editingAction.verifiedBy)) && (
                 <div className="bg-indigo-50/70 p-3.5 rounded-2xl border border-indigo-200 space-y-2">
                   <div className="flex items-center space-x-2">
                     <ShieldCheck className="w-4 h-4 text-indigo-700" />
@@ -1744,7 +1850,7 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
                       Shop-Floor Physical Verification &amp; Sign-off
                     </span>
                   </div>
-                  {isAdmin || newStatus === 'Closed' ? (
+                  {isStrictAdmin ? (
                     <div>
                       <label className="text-indigo-900 font-bold block mb-1 text-[11px]">
                         Physical Verification Remarks / Shop-Floor Findings
@@ -1764,6 +1870,12 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
                       {editingAction.adminVerificationRemarks && <div className="mt-1"><strong className="text-indigo-900">Remarks: </strong>{editingAction.adminVerificationRemarks}</div>}
                     </div>
                   )}
+                </div>
+              )}
+              {modalError && (
+                <div className="bg-rose-50 border border-rose-300 text-rose-800 rounded-xl p-3 text-xs font-bold flex items-start space-x-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{modalError}</span>
                 </div>
               )}
             </div>

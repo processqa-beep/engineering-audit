@@ -1236,88 +1236,76 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
             deptActionMap.get(dept)!.push(act);
           });
 
-          const sendTasks = Array.from(deptActionMap.entries()).map(async ([dept, deptActions]) => {
-            const deptToList: string[] = Array.from(
-              new Set(
-                deptActions
-                  .map((a) => a.assignedEmail)
-                  .filter(Boolean)
-                  .flatMap((c) => (c || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean))
-              )
-            );
+          // Send ONE consolidated department-wise email to Admin, Auditor & all Department FPR/HOD representatives
+          const allToSet = new Set<string>();
+          const allCcSet = new Set<string>();
+          const deptLabels: string[] = [];
 
-            const deptCcSet = new Set<string>(
-              deptActions
-                .map((a) => a.ccEmail)
-                .filter(Boolean)
-                .flatMap((c) => (c || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean))
-            );
-            if (auditorEmail) deptCcSet.add(auditorEmail.trim().toLowerCase());
+          if (auditorEmail) allCcSet.add(auditorEmail.trim().toLowerCase());
 
-            // Always consult fresh FPR Matrix for this dept + section + line so all FPRs & HODs are included
+          deptActionMap.forEach((deptActions, dept) => {
+            deptActions.forEach((a) => {
+              if (a.assignedEmail) {
+                a.assignedEmail.split(',').forEach((em) => {
+                  const cleaned = em.trim().toLowerCase();
+                  if (cleaned) allToSet.add(cleaned);
+                });
+              }
+              if (a.ccEmail) {
+                a.ccEmail.split(',').forEach((em) => {
+                  const cleaned = em.trim().toLowerCase();
+                  if (cleaned) allCcSet.add(cleaned);
+                });
+              }
+            });
+
             if (dept && dept !== 'General' && dept !== 'General Engineering') {
               const fallbackFpr = StorageEngine.lookupFpr(dept, sectionId, lineId, latestFprs);
               if (fallbackFpr?.fprEmail) {
                 fallbackFpr.fprEmail.split(',').forEach((em) => {
                   const cleaned = em.trim().toLowerCase();
-                  if (cleaned && !deptToList.includes(cleaned)) deptToList.push(cleaned);
+                  if (cleaned) allToSet.add(cleaned);
                 });
               }
               if (fallbackFpr?.hodEmail) {
                 fallbackFpr.hodEmail.split(',').forEach((em) => {
                   const cleaned = em.trim().toLowerCase();
-                  if (cleaned) deptCcSet.add(cleaned);
+                  if (cleaned) allCcSet.add(cleaned);
                 });
               }
             }
 
-            const deptCcList = Array.from(deptCcSet);
-            const deptActionCheckpointTexts = new Set(
-              deptActions.map((a) => (a.checkpointText || '').trim().toLowerCase())
-            );
-            const deptResults = emailResults.filter((r) =>
-              deptActionCheckpointTexts.has((r.checkpointText || '').trim().toLowerCase())
-            );
-
-            const mailRes = await fetch('/api/send-email', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                to: deptToList.length > 0 ? deptToList : ['mehul.chikhaliya@borosil.com'],
-                cc: deptCcList,
-                auditorEmail: auditorEmail || undefined,
-                department: dept,
-                header,
-                results: deptResults.length > 0 ? deptResults : undefined,
-                actions: deptActions,
-              }),
-            });
-            const mailJson = await mailRes.json().catch(() => ({}));
-            if (!mailRes.ok || mailJson.status === 'ERROR') {
-              throw new Error(`${dept}: ${mailJson.message || mailRes.statusText}`);
-            }
-            return `${dept} (${deptToList.join(', ') || 'Admin'})`;
+            deptLabels.push(`${dept} (${deptActions.length})`);
           });
 
-          const settled = await Promise.allSettled(sendTasks);
-          const sentDepts = settled
-            .filter((r): r is PromiseFulfilledResult<string> => r.status === 'fulfilled')
-            .map((r) => r.value);
-          const failedDepts = settled
-            .filter((r): r is PromiseRejectedResult => r.status === 'rejected')
-            .map((r) => r.reason?.message || 'Send failed');
+          const consolidatedToList = Array.from(allToSet);
+          const consolidatedCcList = Array.from(allCcSet).filter((e) => !allToSet.has(e));
+
+          const mailRes = await fetch('/api/send-email', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              to: consolidatedToList.length > 0 ? consolidatedToList : ['mehul.chikhaliya@borosil.com'],
+              cc: consolidatedCcList,
+              auditorEmail: auditorEmail || undefined,
+              header,
+              results: emailResults,
+              actions: emailActions,
+            }),
+          });
+          const mailJson = await mailRes.json().catch(() => ({}));
+          if (!mailRes.ok || mailJson.status === 'ERROR') {
+            throw new Error(mailJson.message || mailRes.statusText);
+          }
 
           setLastSubmittedAudit((prev) =>
             prev
               ? {
                   ...prev,
-                  emailStatus:
-                    failedDepts.length === 0
-                      ? { status: 'SENT', message: `FPR Emails Sent ✓ (${sentDepts.join(' • ')})` }
-                      : {
-                          status: 'ERROR',
-                          message: `Sent: ${sentDepts.length}, Failed: ${failedDepts.join('; ')}`,
-                        },
+                  emailStatus: {
+                    status: 'SENT',
+                    message: `Single Consolidated Dept-Wise Email Sent ✓ (${deptLabels.join(' • ')})`,
+                  },
                 }
               : prev
           );
