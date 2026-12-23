@@ -1122,8 +1122,9 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
         );
         const ccEmail = ccParts.length > 0 ? ccParts.join(', ') : 'mehul.chikhaliya@borosil.com';
 
+        const compactDate = dateStr.replace(/-/g, '').slice(2);
         return {
-          actionId: `ACT-${auditId.replace(/[^A-Za-z0-9]/g, '')}-${idx + 1}`,
+          actionId: `PT-${compactDate}-${randNum}-${String(idx + 1).padStart(2, '0')}`,
           auditId,
           sectionId,
           sectionName: selectedSecObj?.name || sectionId,

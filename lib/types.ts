@@ -290,8 +290,10 @@ export interface ActionItem {
   closurePhotoUrl?: string | null;    // After Photo (evidence of fix)
   photoUrl?: string | null;           // Finding / Before Photo
   resolvedBy?: string | null;         // Engineer who resolved
+  resolvedByDepartment?: string | null; // Original department of engineer who resolved
   resolvedDate?: string | null;       // Date submitted for verification
-  verifiedBy?: string | null;         // Admin who verified and closed
+  verifiedBy?: string | null;         // Admin/Auditor who verified and closed
+  verifiedByDepartment?: string | null; // Original department of verifier (e.g. Quality / Process QA)
   verifiedDate?: string | null;       // Date verified
   adminVerificationRemarks?: string | null; // Remarks from Admin
   closedDate?: string | null;

@@ -30,8 +30,10 @@ function packClosureRemark(updates: {
   targetClosureDate?: string;
   closedBy?: string;
   resolvedBy?: string;
+  resolvedByDepartment?: string;
   resolvedDate?: string;
   verifiedBy?: string;
+  verifiedByDepartment?: string;
   verifiedDate?: string;
   adminVerificationRemarks?: string;
 }): string {
@@ -42,8 +44,10 @@ function packClosureRemark(updates: {
     updates.targetClosureDate ||
     updates.closedBy ||
     updates.resolvedBy ||
+    updates.resolvedByDepartment ||
     updates.resolvedDate ||
     updates.verifiedBy ||
+    updates.verifiedByDepartment ||
     updates.verifiedDate ||
     updates.adminVerificationRemarks;
   if (!hasCapa) {
@@ -57,8 +61,10 @@ function packClosureRemark(updates: {
     cb: updates.closedBy || '',
     rmk: updates.closureRemark || '',
     rb: updates.resolvedBy || '',
+    rbd: updates.resolvedByDepartment || '',
     rd: updates.resolvedDate || '',
     vb: updates.verifiedBy || '',
+    vbd: updates.verifiedByDepartment || '',
     vd: updates.verifiedDate || '',
     vr: updates.adminVerificationRemarks || '',
   };
@@ -74,8 +80,10 @@ function unpackClosureRemark(rawRemark: string | null | undefined): {
   targetClosureDate?: string;
   closedBy?: string;
   resolvedBy?: string;
+  resolvedByDepartment?: string;
   resolvedDate?: string;
   verifiedBy?: string;
+  verifiedByDepartment?: string;
   verifiedDate?: string;
   adminVerificationRemarks?: string;
 } {
@@ -96,8 +104,10 @@ function unpackClosureRemark(rawRemark: string | null | undefined): {
           targetClosureDate: meta.tcd || undefined,
           closedBy: meta.cb || undefined,
           resolvedBy: meta.rb || undefined,
+          resolvedByDepartment: meta.rbd || undefined,
           resolvedDate: meta.rd || undefined,
           verifiedBy: meta.vb || undefined,
+          verifiedByDepartment: meta.vbd || undefined,
           verifiedDate: meta.vd || undefined,
           adminVerificationRemarks: meta.vr || undefined,
         };
@@ -1136,8 +1146,10 @@ export async function POST(req: NextRequest) {
         targetClosureDate: updates.targetClosureDate !== undefined ? updates.targetClosureDate : (existingCapa.targetClosureDate || fullAction?.targetClosureDate || ''),
         closedBy: updates.closedBy !== undefined ? updates.closedBy : (existingCapa.closedBy || fullAction?.closedBy || ''),
         resolvedBy: updates.resolvedBy !== undefined ? updates.resolvedBy : (existingCapa.resolvedBy || fullAction?.resolvedBy || ''),
+        resolvedByDepartment: updates.resolvedByDepartment !== undefined ? updates.resolvedByDepartment : (existingCapa.resolvedByDepartment || fullAction?.resolvedByDepartment || ''),
         resolvedDate: updates.resolvedDate !== undefined ? updates.resolvedDate : (existingCapa.resolvedDate || fullAction?.resolvedDate || ''),
         verifiedBy: updates.verifiedBy !== undefined ? updates.verifiedBy : (existingCapa.verifiedBy || fullAction?.verifiedBy || ''),
+        verifiedByDepartment: updates.verifiedByDepartment !== undefined ? updates.verifiedByDepartment : (existingCapa.verifiedByDepartment || fullAction?.verifiedByDepartment || ''),
         verifiedDate: updates.verifiedDate !== undefined ? updates.verifiedDate : (existingCapa.verifiedDate || fullAction?.verifiedDate || ''),
         adminVerificationRemarks: updates.adminVerificationRemarks !== undefined ? updates.adminVerificationRemarks : (existingCapa.adminVerificationRemarks || fullAction?.adminVerificationRemarks || ''),
       };

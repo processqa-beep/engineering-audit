@@ -21,8 +21,10 @@ function unpackClosureRemark(rawRemark: string | null | undefined): {
   targetClosureDate?: string;
   closedBy?: string;
   resolvedBy?: string;
+  resolvedByDepartment?: string;
   resolvedDate?: string;
   verifiedBy?: string;
+  verifiedByDepartment?: string;
   verifiedDate?: string;
   adminVerificationRemarks?: string;
 } {
@@ -43,8 +45,10 @@ function unpackClosureRemark(rawRemark: string | null | undefined): {
           targetClosureDate: meta.tcd || undefined,
           closedBy: meta.cb || undefined,
           resolvedBy: meta.rb || undefined,
+          resolvedByDepartment: meta.rbd || undefined,
           resolvedDate: meta.rd || undefined,
           verifiedBy: meta.vb || undefined,
+          verifiedByDepartment: meta.vbd || undefined,
           verifiedDate: meta.vd || undefined,
           adminVerificationRemarks: meta.vr || undefined,
         };
@@ -587,8 +591,10 @@ export class SupabaseBackendClient {
           closedDate: d.closed_date,
           closedBy: capa.closedBy || d.closed_by,
           resolvedBy: capa.resolvedBy,
+          resolvedByDepartment: capa.resolvedByDepartment,
           resolvedDate: capa.resolvedDate,
           verifiedBy: capa.verifiedBy,
+          verifiedByDepartment: capa.verifiedByDepartment,
           verifiedDate: capa.verifiedDate,
           adminVerificationRemarks: capa.adminVerificationRemarks,
           createdAt: d.created_at,
@@ -830,8 +836,10 @@ export class SupabaseBackendClient {
             closedDate: d.closed_date,
             closedBy: capa.closedBy || d.closed_by,
             resolvedBy: capa.resolvedBy,
+            resolvedByDepartment: capa.resolvedByDepartment,
             resolvedDate: capa.resolvedDate,
             verifiedBy: capa.verifiedBy,
+            verifiedByDepartment: capa.verifiedByDepartment,
             verifiedDate: capa.verifiedDate,
             adminVerificationRemarks: capa.adminVerificationRemarks,
             createdAt: d.created_at,

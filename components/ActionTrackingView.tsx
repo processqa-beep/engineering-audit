@@ -43,6 +43,9 @@ import { EngineeringClosureHelpModal } from './EngineeringClosureHelpModal';
 interface ActionTrackingViewProps {
   onNavigate: (tab: string) => void;
   currentUser?: AuthUser | null;
+  initialAuditId?: string;
+  initialActionId?: string;
+  onClearDeepLink?: () => void;
 }
 
 // ── SANITIZER HELPER (NO DUMMY / AUTO-FILLED DATA) ────────────────────────────
@@ -71,8 +74,10 @@ function sanitizeAction(
         cleaned.targetClosureDate = cleaned.targetClosureDate || meta.tcd || undefined;
         cleaned.closedBy = cleaned.closedBy || meta.cb || undefined;
         cleaned.resolvedBy = cleaned.resolvedBy || meta.rb || undefined;
+        cleaned.resolvedByDepartment = cleaned.resolvedByDepartment || meta.rbd || undefined;
         cleaned.resolvedDate = cleaned.resolvedDate || meta.rd || undefined;
         cleaned.verifiedBy = cleaned.verifiedBy || meta.vb || undefined;
+        cleaned.verifiedByDepartment = cleaned.verifiedByDepartment || meta.vbd || undefined;
         cleaned.verifiedDate = cleaned.verifiedDate || meta.vd || undefined;
         cleaned.adminVerificationRemarks = cleaned.adminVerificationRemarks || meta.vr || undefined;
       }
@@ -145,20 +150,48 @@ function sanitizeAction(
   return cleaned;
 }
 
-export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNavigate, currentUser }) => {
+export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({
+  onNavigate,
+  currentUser,
+  initialAuditId,
+  initialActionId,
+  onClearDeepLink,
+}) => {
   const [actions, setActions] = useState<ActionItem[]>(() => StorageEngine.getActions());
   const [auditResults, setAuditResults] = useState<any[]>(() => StorageEngine.getAuditResults());
   const [checkpoints, setCheckpoints] = useState<any[]>(() => StorageEngine.getCheckpoints());
   const [fprMatrix, setFprMatrix] = useState<FprEntry[]>(() => StorageEngine.getFprMatrix());
   const [employees, setEmployees] = useState<Employee[]>(() => StorageEngine.getEmployees());
 
+  // Deep-link scoping from Email Links (?auditId=... or ?actionId=...)
+  const [scopedAuditId, setScopedAuditId] = useState<string | null>(initialAuditId || null);
+  const [scopedActionId, setScopedActionId] = useState<string | null>(initialActionId || null);
+  const [autoOpenedActionId, setAutoOpenedActionId] = useState<string | null>(null);
+
   // Filter States
   const [activeSubTab, setActiveSubTab] = useState<'ALL' | 'Open' | 'In Progress' | 'Pending Verification' | 'Overdue' | 'Closed'>('ALL');
   const [priorityFilter, setPriorityFilter] = useState<string>('ALL');
   const [departmentFilter, setDepartmentFilter] = useState<string>(() =>
-    currentUser?.role === 'Engineering' && currentUser?.department ? currentUser.department : 'ALL'
+    !initialAuditId && !initialActionId && currentUser?.role === 'Engineering' && currentUser?.department
+      ? currentUser.department
+      : 'ALL'
   );
   const [searchQuery, setSearchQuery] = useState<string>('');
+
+  useEffect(() => {
+    if (initialAuditId) {
+      setScopedAuditId(initialAuditId);
+      setDepartmentFilter('ALL');
+      setActiveSubTab('ALL');
+      setPriorityFilter('ALL');
+    }
+    if (initialActionId) {
+      setScopedActionId(initialActionId);
+      setDepartmentFilter('ALL');
+      setActiveSubTab('ALL');
+      setPriorityFilter('ALL');
+    }
+  }, [initialAuditId, initialActionId]);
 
   // Pagination State
   const [currentPage, setCurrentPage] = useState<number>(1);
@@ -395,32 +428,71 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
 
   // Filtered Actions
   const filteredActions = useMemo(() => {
+    const tokens = searchQuery
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+
     return sanitizedActions.filter((act) => {
+      if (scopedActionId && (act.actionId || '').toLowerCase() !== scopedActionId.toLowerCase()) return false;
+      if (scopedAuditId && (act.auditId || '').toLowerCase() !== scopedAuditId.toLowerCase()) return false;
       if (activeSubTab !== 'ALL' && act.status !== activeSubTab) return false;
       if (priorityFilter !== 'ALL' && act.priority !== priorityFilter) return false;
       if (departmentFilter !== 'ALL' && act.responsibleDepartment !== departmentFilter) return false;
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
-        const matchComp = (act.componentName || '').toLowerCase().includes(q);
-        const matchCheck = (act.checkpointText || '').toLowerCase().includes(q);
-        const matchAud = (act.auditId || '').toLowerCase().includes(q);
-        const matchId = (act.actionId || '').toLowerCase().includes(q);
-        const matchResp = (act.responsiblePerson || '').toLowerCase().includes(q);
-        const matchDept = (act.responsibleDepartment || '').toLowerCase().includes(q);
-        const matchObs = (act.observation || '').toLowerCase().includes(q);
-        const matchRec = (act.recommendedAction || '').toLowerCase().includes(q);
-        if (!matchComp && !matchCheck && !matchAud && !matchId && !matchResp && !matchDept && !matchObs && !matchRec) {
+      if (tokens.length > 0) {
+        const haystack = [
+          act.actionId,
+          act.auditId,
+          act.componentName,
+          act.checkpointText,
+          act.sectionName,
+          act.subSectionName,
+          act.lineName,
+          act.equipmentName,
+          act.responsiblePerson,
+          act.responsibleDepartment,
+          act.ccPerson,
+          act.observation,
+          act.recommendedAction,
+          act.rootCause,
+          act.correctiveAction,
+          act.preventiveAction,
+          act.closureRemark,
+          act.verifiedBy,
+          act.verifiedByDepartment,
+          act.closedBy,
+          act.status,
+          act.priority,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+
+        if (!tokens.every((t) => haystack.includes(t))) {
           return false;
         }
       }
       return true;
     });
-  }, [sanitizedActions, activeSubTab, priorityFilter, departmentFilter, searchQuery]);
+  }, [sanitizedActions, scopedActionId, scopedAuditId, activeSubTab, priorityFilter, departmentFilter, searchQuery]);
 
   // Reset pagination on filter change
   useEffect(() => {
     setCurrentPage(1);
-  }, [activeSubTab, priorityFilter, departmentFilter, searchQuery, pageSize]);
+  }, [scopedActionId, scopedAuditId, activeSubTab, priorityFilter, departmentFilter, searchQuery, pageSize]);
+
+  // Auto-open action modal when opened via ?actionId= direct email link
+  useEffect(() => {
+    if (!scopedActionId || autoOpenedActionId === scopedActionId) return;
+    const target = sanitizedActions.find(
+      (a) => (a.actionId || '').toLowerCase() === scopedActionId.toLowerCase()
+    );
+    if (target) {
+      handleOpenStatusModal(target);
+      setAutoOpenedActionId(scopedActionId);
+    }
+  }, [scopedActionId, autoOpenedActionId, sanitizedActions]);
 
   // Counts for Sub-Tabs
   const totalCount = sanitizedActions.length;
@@ -580,8 +652,26 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
       updates.ccEmail = newCcEmail !== undefined ? newCcEmail : editingAction.ccEmail;
     }
 
+    const allEmpListForDept = employees.length > 0 ? employees : StorageEngine.getEmployees();
+    const resolveEmpDepartment = (personName?: string | null): string | undefined => {
+      const clean = (personName || '').trim().toLowerCase();
+      if (!clean) return undefined;
+      return (
+        allEmpListForDept.find((e) => (e.name || '').trim().toLowerCase() === clean)?.department ||
+        allEmpListForDept.find((e) => {
+          const n = (e.name || '').trim().toLowerCase();
+          return n && (n.includes(clean) || clean.includes(n));
+        })?.department
+      );
+    };
+
     if (newStatus === 'Pending Verification') {
       updates.resolvedBy = editingAction.resolvedBy || currentUser?.name || 'Department Engineer';
+      updates.resolvedByDepartment =
+        editingAction.resolvedByDepartment ||
+        currentUser?.department ||
+        resolveEmpDepartment(updates.resolvedBy) ||
+        editingAction.responsibleDepartment;
       updates.resolvedDate = editingAction.resolvedDate || new Date().toISOString().substring(0, 10);
       if (newAdminRemarks) {
         updates.adminVerificationRemarks = newAdminRemarks;
@@ -590,6 +680,13 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
       updates.closedDate = new Date().toISOString().substring(0, 10);
       updates.closedBy = currentUser?.name || 'Admin';
       updates.verifiedBy = currentUser?.name || 'Admin';
+      updates.verifiedByDepartment =
+        currentUser?.department || resolveEmpDepartment(currentUser?.name) || undefined;
+      if (!editingAction.resolvedByDepartment) {
+        updates.resolvedByDepartment =
+          resolveEmpDepartment(editingAction.resolvedBy || editingAction.responsiblePerson) ||
+          editingAction.responsibleDepartment;
+      }
       updates.verifiedDate = new Date().toISOString().substring(0, 10);
       updates.adminVerificationRemarks =
         newAdminRemarks ||
@@ -769,15 +866,25 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
             )}
           </button>
 
-          <div className="relative min-w-[220px]">
+          <div className="relative min-w-[260px]">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
             <input
               type="text"
-              placeholder="Search component, checkpoint, FPR..."
+              placeholder="Search Point ID, Component, Audit..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-8 pr-3 py-1.5 text-xs text-slate-800 font-semibold focus:outline-none focus:border-indigo-500 transition shadow-xs"
+              className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-8 pr-8 py-1.5 text-xs text-slate-800 font-semibold focus:outline-none focus:border-indigo-500 transition shadow-xs"
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                title="Clear Search"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -815,6 +922,32 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
           <span>View Guide →</span>
         </button>
       </div>
+
+      {/* ── DEEP LINK / DIRECT SCOPE BANNER ─────────────────────────────────── */}
+      {(scopedActionId || scopedAuditId) && (
+        <div className="bg-gradient-to-r from-sky-50 to-indigo-50 border border-sky-300 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-center space-x-2.5 text-xs font-bold text-sky-900">
+            <Target className="w-4 h-4 text-sky-600 shrink-0" />
+            <span>
+              {scopedActionId
+                ? `Focused on Point ID: ${scopedActionId}`
+                : `Showing Audit Deviation Points for Audit #${scopedAuditId} (${filteredActions.length} point${filteredActions.length === 1 ? '' : 's'})`}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setScopedAuditId(null);
+              setScopedActionId(null);
+              setAutoOpenedActionId(null);
+              onClearDeepLink?.();
+            }}
+            className="px-3 py-1.5 bg-white hover:bg-sky-100 text-sky-800 border border-sky-300 rounded-xl text-[11px] font-extrabold transition cursor-pointer shadow-xs"
+          >
+            Show All Action Points
+          </button>
+        </div>
+      )}
 
       {/* ── SUB-TABS & KPI STATUS BAR ────────────────────────────────────────── */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
@@ -951,8 +1084,29 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
         </button>
       </div>
 
-      {/* ── SECONDARY FILTERS & PAGINATION CONTROLS ──────────────────────────── */}
-      <div className="bg-white px-5 py-3.5 rounded-2xl border border-slate-200/90 shadow-sm flex flex-wrap items-center justify-between gap-3 text-xs">
+      {/* ── SECONDARY FILTERS, GLOBAL SEARCH & PAGINATION CONTROLS ──────────── */}
+      <div className="bg-white px-5 py-3.5 rounded-2xl border border-slate-200/90 shadow-sm space-y-3 text-xs">
+        <div className="relative">
+          <Search className="w-4 h-4 text-indigo-500 absolute left-3.5 top-2.5" />
+          <input
+            type="text"
+            placeholder="Global Search: Enter Point ID (e.g. PT-261223-...), Audit ID, Component, Checkpoint, Section, Line, FPR Name, RCA or Remarks..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-10 pr-24 py-2 text-xs text-slate-900 font-semibold focus:outline-none focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              className="absolute right-2.5 top-1.5 inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 text-[10px] font-extrabold cursor-pointer transition"
+            >
+              <X className="w-3 h-3" />
+              <span>Clear</span>
+            </button>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
           {/* Department Filter */}
           <div className="flex items-center space-x-1.5 bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-200">
@@ -1032,6 +1186,7 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({ onNaviga
               <ChevronRight className="w-4 h-4" />
             </button>
           </div>
+        </div>
         </div>
       </div>
 

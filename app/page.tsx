@@ -35,6 +35,9 @@ export default function Home() {
   const [activeDraft, setActiveDraft] = useState<any>(null);
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [authInitialized, setAuthInitialized] = useState<boolean>(false);
+  const [urlAuditId, setUrlAuditId] = useState<string | undefined>(undefined);
+  const [urlActionId, setUrlActionId] = useState<string | undefined>(undefined);
+  const [deepLinkTab, setDeepLinkTab] = useState<string | null>(null);
 
   useEffect(() => {
     StorageEngine.initializeDemoData();
@@ -57,8 +60,21 @@ export default function Home() {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const tabParam = params.get('tab');
-      if (tabParam && ['dashboard', 'new-audit', 'actions', 'history', 'master', 'checkpoint-setup', 'digest-settings', 'settings'].includes(tabParam)) {
-        setActiveTab(tabParam);
+      const auditIdParam = params.get('auditId');
+      const actionIdParam = params.get('actionId');
+      if (auditIdParam) setUrlAuditId(auditIdParam);
+      if (actionIdParam) setUrlActionId(actionIdParam);
+
+      const resolvedTab =
+        tabParam &&
+        ['dashboard', 'new-audit', 'drafts', 'actions', 'audits', 'history', 'master', 'audit-point-setup', 'checkpoint-setup', 'plant-structure', 'digest-settings', 'settings'].includes(tabParam)
+          ? tabParam
+          : auditIdParam || actionIdParam
+          ? 'actions'
+          : null;
+      if (resolvedTab) {
+        setDeepLinkTab(resolvedTab);
+        setActiveTab(resolvedTab);
       }
     }
   }, []);
@@ -88,7 +104,7 @@ export default function Home() {
       <LoginPage
         onLoginSuccess={(user) => {
           setCurrentUser(user);
-          setActiveTab('dashboard');
+          setActiveTab(deepLinkTab || (urlAuditId || urlActionId ? 'actions' : 'dashboard'));
         }}
       />
     );
@@ -143,7 +159,22 @@ export default function Home() {
           {activeTab === 'drafts' && (
             isAuditorOrAdmin ? <DraftsView onResumeDraft={handleResumeDraft} /> : <DashboardView onNavigate={setActiveTab} currentUser={currentUser} />
           )}
-          {activeTab === 'actions' && <ActionTrackingView onNavigate={setActiveTab} currentUser={currentUser} />}
+          {activeTab === 'actions' && (
+            <ActionTrackingView
+              onNavigate={setActiveTab}
+              currentUser={currentUser}
+              initialAuditId={urlAuditId}
+              initialActionId={urlActionId}
+              onClearDeepLink={() => {
+                setUrlAuditId(undefined);
+                setUrlActionId(undefined);
+                setDeepLinkTab(null);
+                if (typeof window !== 'undefined') {
+                  window.history.replaceState({}, '', '/?tab=actions');
+                }
+              }}
+            />
+          )}
           {activeTab === 'audits' && <AuditHistoryView />}
           {activeTab === 'audit-point-setup' && (
             currentUser.role === 'Admin' ? <AuditPointSetupView isAdmin={true} /> : <DashboardView onNavigate={setActiveTab} currentUser={currentUser} />

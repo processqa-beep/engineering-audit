@@ -1,5 +1,28 @@
 import { NextRequest, NextResponse } from 'next/server';
 import nodemailer from 'nodemailer';
+import { createClient } from '@supabase/supabase-js';
+
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL || 'https://nywznyvvqhiiktvoskkv.supabase.co';
+const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || 'sb_publishable_wEYpcobIlO1eWIjA7cRdFQ_SkMrwmpZ';
+
+async function lookupEmployeeDepartment(personName?: string | null): Promise<string | null> {
+  const cleanName = String(personName || '').trim().toLowerCase();
+  if (!cleanName) return null;
+  try {
+    const supabase = createClient(supabaseUrl, supabaseKey, { auth: { persistSession: false } });
+    const { data, error } = await supabase.from('employees').select('name, department');
+    if (error || !Array.isArray(data)) return null;
+    const exact = data.find((e: any) => String(e.name || '').trim().toLowerCase() === cleanName);
+    if (exact?.department) return exact.department;
+    const partial = data.find((e: any) => {
+      const n = String(e.name || '').trim().toLowerCase();
+      return n && (n.includes(cleanName) || cleanName.includes(n));
+    });
+    return partial?.department || null;
+  } catch {
+    return null;
+  }
+}
 
 export async function POST(req: NextRequest) {
   try {
@@ -162,11 +185,21 @@ export async function POST(req: NextRequest) {
           <p>Please note that the following deviation identified during the Engineering Audit has been <strong>physically verified in actual on the shop floor and officially closed</strong>.</p>
         `;
 
+      const resolvedByDept =
+        act.resolvedByDepartment ||
+        (await lookupEmployeeDepartment(act.resolvedBy || act.responsiblePerson)) ||
+        act.responsibleDepartment ||
+        'Department Engineer';
+      const verifiedByDept =
+        act.verifiedByDepartment ||
+        (await lookupEmployeeDepartment(act.verifiedBy || act.closedBy)) ||
+        'Audit / QA Lead';
+
       const capaRowsHtml = isPendingVerification
         ? `
           <tr>
             <td class="capa-lbl">Submitted / Resolved By:</td>
-            <td class="capa-val"><strong>${act.resolvedBy || act.responsiblePerson}</strong> (${act.responsibleDepartment || 'Department Engineer'})</td>
+            <td class="capa-val"><strong>${act.resolvedBy || act.responsiblePerson}</strong> (${resolvedByDept})</td>
           </tr>
           <tr>
             <td class="capa-lbl">Resolution Date:</td>
@@ -200,7 +233,7 @@ export async function POST(req: NextRequest) {
         : `
           <tr>
             <td class="capa-lbl">Verified in Actual &amp; Closed By:</td>
-            <td class="capa-val"><strong>${act.verifiedBy || act.closedBy || 'Admin'}</strong> (${act.responsibleDepartment || 'Audit / QA Lead'})</td>
+            <td class="capa-val"><strong>${act.verifiedBy || act.closedBy || 'Admin'}</strong> (${verifiedByDept})</td>
           </tr>
           <tr>
             <td class="capa-lbl">Verification &amp; Closure Date:</td>
@@ -311,8 +344,8 @@ export async function POST(req: NextRequest) {
             ${photoSectionHtml}
 
             <div style="text-align: center; margin: 30px 0;">
-              <a href="https://brl-engineering-audit.vercel.app/?tab=actions" class="portal-btn" style="color: #ffffff !important;">
-                ${isPendingVerification ? 'Inspect &amp; Verify Action in Portal →' : 'Open Action Tracker in Portal →'}
+              <a href="https://brl-engineering-audit.vercel.app/?tab=actions${act.actionId ? `&actionId=${encodeURIComponent(act.actionId)}` : ''}" class="portal-btn" style="color: #ffffff !important;">
+                ${isPendingVerification ? 'Inspect &amp; Verify Action in Portal →' : 'View Closed Point in Portal →'}
               </a>
             </div>
 
@@ -376,9 +409,20 @@ export async function POST(req: NextRequest) {
           }
         }
 
+        const pointUrl = item.actionId
+          ? `https://brl-engineering-audit.vercel.app/?tab=actions&actionId=${encodeURIComponent(item.actionId)}`
+          : `https://brl-engineering-audit.vercel.app/?tab=actions${header?.auditId ? `&auditId=${encodeURIComponent(header.auditId)}` : ''}`;
+        const openPointBtnHtml = `
+          <div style="margin-top: 6px;">
+            <a href="${pointUrl}" target="_blank" style="display: inline-block; background-color: #0284c7; color: #ffffff !important; padding: 4px 8px; border-radius: 4px; font-size: 10px; font-weight: bold; text-decoration: none; white-space: nowrap;">
+              Open Point →
+            </a>
+          </div>
+        `;
+
         return `
           <tr style="border-bottom: 1px solid #cbd5e1; font-size: 12px; vertical-align: top; background-color: ${idx % 2 === 1 ? '#f8fafc' : '#ffffff'};">
-            <td style="padding: 8px 6px; font-weight: bold; text-align: center; border: 1px solid #cbd5e1;">${sr}</td>
+            <td style="padding: 8px 6px; font-weight: bold; text-align: center; border: 1px solid #cbd5e1; white-space: nowrap; font-family: Consolas, monospace; color: #1e3a5f; font-size: 11px;">${item.actionId || sr}</td>
             <td style="padding: 8px 8px; border: 1px solid #cbd5e1; font-weight: 600; color: #0f172a;">${component}</td>
             <td style="padding: 8px 8px; border: 1px solid #cbd5e1; color: #334155;">${checkpoint}</td>
             <td style="padding: 8px 8px; border: 1px solid #cbd5e1; color: #475569;">${stdParam}</td>
@@ -386,7 +430,7 @@ export async function POST(req: NextRequest) {
             <td style="padding: 8px 8px; border: 1px solid #cbd5e1; color: #0284c7; font-weight: 500;">${recAction}</td>
             <td style="padding: 8px 8px; border: 1px solid #cbd5e1; color: #1e293b;">${remarks}</td>
             <td style="padding: 8px 8px; border: 1px solid #cbd5e1; color: #475569;">${impact}</td>
-            <td style="padding: 8px 6px; border: 1px solid #cbd5e1; text-align: center;">${photoHtml}</td>
+            <td style="padding: 8px 6px; border: 1px solid #cbd5e1; text-align: center;">${photoHtml}${openPointBtnHtml}</td>
           </tr>
         `;
       };
@@ -437,7 +481,7 @@ export async function POST(req: NextRequest) {
               <table class="dev-table" style="margin-top: 0;">
                 <thead>
                   <tr>
-                    <th style="width: 25px; text-align: center;">Sr.</th>
+                    <th style="width: 110px; text-align: center;">Point ID</th>
                     <th>Component</th>
                     <th>Checkpoint</th>
                     <th>Standard Parameter</th>
@@ -445,7 +489,7 @@ export async function POST(req: NextRequest) {
                     <th>Recommended Action</th>
                     <th>Remarks</th>
                     <th>Potential Impact</th>
-                    <th style="text-align: center; width: 130px;">Photo / Evidence</th>
+                    <th style="text-align: center; width: 135px;">Photo &amp; Direct Link</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -478,6 +522,28 @@ export async function POST(req: NextRequest) {
 
       const auditDateDisplay = formatISTDate(header.date, header.time);
       const lineEquip = `${header.lineName || header.lineId || 'Line'}${header.equipmentName ? ` – ${header.equipmentName}` : ''}`;
+
+      const assignedFprNamesList = Array.from(
+        new Set(
+          itemsToDisplay
+            .map((d: any) => (d.responsiblePerson || '').trim())
+            .filter(Boolean)
+        )
+      ) as string[];
+      const assignedFprDisplay =
+        assignedFprNamesList.length > 0
+          ? assignedFprNamesList.join(', ')
+          : `${department || 'Engineering'} FPR Lead`;
+      const fprAddressedNames =
+        assignedFprNamesList.length > 0
+          ? assignedFprNamesList
+              .map((n) => (/^(mr|ms|mrs|dr|shri)\.?\s/i.test(n) ? n : `Mr. ${n}`))
+              .join(', ')
+          : 'Concerned FPR Lead';
+      const fprHonorificLine = `${fprAddressedNames} — Please resolve ${itemsToDisplay.length > 1 ? 'these open deviation points' : 'this open deviation point'} at the earliest and update RCA, CAPA &amp; After-Action Photo in the portal.`;
+      const auditPortalUrl = header?.auditId
+        ? `https://brl-engineering-audit.vercel.app/?tab=actions&auditId=${encodeURIComponent(header.auditId)}`
+        : 'https://brl-engineering-audit.vercel.app/?tab=actions';
 
       htmlContent = `
         <!DOCTYPE html>
@@ -525,7 +591,16 @@ export async function POST(req: NextRequest) {
                   <td class="info-lbl">Total Deviations</td>
                   <td class="info-val" style="font-weight: bold; color: #dc2626;">${itemsToDisplay.length} Point${itemsToDisplay.length > 1 ? 's' : ''} across ${deptGroups.length} Dept${deptGroups.length > 1 ? 's' : ''}</td>
                 </tr>
+                <tr>
+                  <td class="info-lbl">Assigned FPR</td>
+                  <td class="info-val" style="font-weight: bold; color: #0f172a;">${assignedFprDisplay}</td>
+                  <td class="info-lbl">Department(s)</td>
+                  <td class="info-val">${deptGroups.map(([d]) => d).join(', ') || department || '-'}</td>
+                </tr>
               </table>
+              <div style="margin-top: 10px; padding: 9px 12px; background-color: #fffbeb; border-left: 4px solid #d97706; border-radius: 4px; font-size: 13px; color: #92400e; font-weight: 600;">
+                ${fprHonorificLine}
+              </div>
             </div>
 
             ${deptGroups.length > 1 ? `
@@ -548,8 +623,8 @@ export async function POST(req: NextRequest) {
             ${departmentSectionsHtml}
 
             <div style="text-align: center; margin: 30px 0;">
-              <a href="https://brl-engineering-audit.vercel.app/?tab=actions" class="portal-btn" style="color: #ffffff !important;">
-                View & Update Actions in Portal →
+              <a href="${auditPortalUrl}" class="portal-btn" style="color: #ffffff !important;">
+                View These Audit Points in Portal →
               </a>
             </div>
 
