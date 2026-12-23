@@ -38,6 +38,7 @@ import { StorageEngine } from '../lib/storageEngine';
 import { SupabaseBackendClient } from '../lib/supabaseBackend';
 import { DEFAULT_DIGEST_CONFIG, DigestScheduleConfig } from '../lib/digestConfig';
 import { ActionItem, ActionStatus, AuthUser, FprEntry, Employee } from '../lib/types';
+import { canUserManageAction, canUserSeeAction, isEngineeringScopedUser } from '../lib/departmentAccess';
 import { EngineeringClosureHelpModal } from './EngineeringClosureHelpModal';
 
 interface ActionTrackingViewProps {
@@ -181,17 +182,21 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({
   useEffect(() => {
     if (initialAuditId) {
       setScopedAuditId(initialAuditId);
-      setDepartmentFilter('ALL');
+      if (!isEngineeringScopedUser(currentUser)) {
+        setDepartmentFilter('ALL');
+      }
       setActiveSubTab('ALL');
       setPriorityFilter('ALL');
     }
     if (initialActionId) {
       setScopedActionId(initialActionId);
-      setDepartmentFilter('ALL');
+      if (!isEngineeringScopedUser(currentUser)) {
+        setDepartmentFilter('ALL');
+      }
       setActiveSubTab('ALL');
       setPriorityFilter('ALL');
     }
-  }, [initialAuditId, initialActionId]);
+  }, [initialAuditId, initialActionId, currentUser]);
 
   // Pagination State
   const [currentPage, setCurrentPage] = useState<number>(1);
@@ -342,6 +347,14 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({
     return actions.map((act) => sanitizeAction(act, auditResults, checkpoints));
   }, [actions, auditResults, checkpoints]);
 
+  const isDeptScopedEngineering = isEngineeringScopedUser(currentUser);
+
+  // Strict department isolation: Engineering users can only see points belonging to their own department
+  const visibleActions = useMemo(() => {
+    if (!isDeptScopedEngineering) return sanitizedActions;
+    return sanitizedActions.filter((act) => canUserSeeAction(act, currentUser));
+  }, [sanitizedActions, isDeptScopedEngineering, currentUser]);
+
   const isAdmin = currentUser?.role === 'Admin' || currentUser?.role === 'QA';
   const isStrictAdmin = currentUser?.role === 'Admin';
   const canVerifyAndClose =
@@ -372,59 +385,14 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({
     );
   }, [fprMatrix, employees, sanitizedActions]);
 
-  // Check user edit permissions
+  // Check user edit permissions (Engineering users can ONLY manage their own department's points)
   const canUserEditAction = (act: ActionItem): boolean => {
-    if (!currentUser) return false;
-    if (currentUser.role === 'Admin' || currentUser.role === 'QA') return true;
-    if (currentUser.role === 'Viewer') return false;
-
-    // 1. Department match (case-insensitive)
-    const userDept = (currentUser.department || '').toLowerCase().trim();
-    const actDept = (act.responsibleDepartment || '').toLowerCase().trim();
-    if (userDept && actDept && (userDept === actDept || actDept.includes(userDept) || userDept.includes(actDept))) {
-      return true;
-    }
-
-    // 2. Assigned Email & CC Email match (supports comma-separated list of emails)
-    const userEmail = (currentUser.email || '').toLowerCase().trim();
-    if (userEmail) {
-      const assignedList = (act.assignedEmail || '')
-        .split(',')
-        .map((e) => e.toLowerCase().trim())
-        .filter(Boolean);
-      if (assignedList.some((e) => e === userEmail || userEmail.includes(e) || e.includes(userEmail))) {
-        return true;
-      }
-
-      const ccList = (act.ccEmail || '')
-        .split(',')
-        .map((e) => e.toLowerCase().trim())
-        .filter(Boolean);
-      if (ccList.some((e) => e === userEmail || userEmail.includes(e) || e.includes(userEmail))) {
-        return true;
-      }
-    }
-
-    // 3. Responsible person / CC person name match
-    const userName = (currentUser.name || '').toLowerCase().trim();
-    if (userName) {
-      const respName = (act.responsiblePerson || '').toLowerCase().trim();
-      const ccName = (act.ccPerson || '').toLowerCase().trim();
-      if (respName && (respName.includes(userName) || userName.includes(respName))) return true;
-      if (ccName && (ccName.includes(userName) || userName.includes(ccName))) return true;
-    }
-
-    // 4. Engineering, HOD, and Auditor roles have operational access to update deviations
-    if (currentUser.role === 'Engineering' || currentUser.role === 'Auditor') {
-      return true;
-    }
-
-    return false;
+    return canUserManageAction(act, currentUser);
   };
 
   const departmentsList = useMemo(() => {
-    return Array.from(new Set(sanitizedActions.map((a) => a.responsibleDepartment).filter(Boolean))) as string[];
-  }, [sanitizedActions]);
+    return Array.from(new Set(visibleActions.map((a) => a.responsibleDepartment).filter(Boolean))) as string[];
+  }, [visibleActions]);
 
   // Filtered Actions
   const filteredActions = useMemo(() => {
@@ -434,12 +402,12 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({
       .split(/\s+/)
       .filter(Boolean);
 
-    return sanitizedActions.filter((act) => {
+    return visibleActions.filter((act) => {
       if (scopedActionId && (act.actionId || '').toLowerCase() !== scopedActionId.toLowerCase()) return false;
       if (scopedAuditId && (act.auditId || '').toLowerCase() !== scopedAuditId.toLowerCase()) return false;
       if (activeSubTab !== 'ALL' && act.status !== activeSubTab) return false;
       if (priorityFilter !== 'ALL' && act.priority !== priorityFilter) return false;
-      if (departmentFilter !== 'ALL' && act.responsibleDepartment !== departmentFilter) return false;
+      if (!isDeptScopedEngineering && departmentFilter !== 'ALL' && act.responsibleDepartment !== departmentFilter) return false;
       if (tokens.length > 0) {
         const haystack = [
           act.actionId,
@@ -475,32 +443,32 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({
       }
       return true;
     });
-  }, [sanitizedActions, scopedActionId, scopedAuditId, activeSubTab, priorityFilter, departmentFilter, searchQuery]);
+  }, [visibleActions, isDeptScopedEngineering, scopedActionId, scopedAuditId, activeSubTab, priorityFilter, departmentFilter, searchQuery]);
 
   // Reset pagination on filter change
   useEffect(() => {
     setCurrentPage(1);
   }, [scopedActionId, scopedAuditId, activeSubTab, priorityFilter, departmentFilter, searchQuery, pageSize]);
 
-  // Auto-open action modal when opened via ?actionId= direct email link
+  // Auto-open action modal when opened via ?actionId= direct email link (only if visible to user's department)
   useEffect(() => {
     if (!scopedActionId || autoOpenedActionId === scopedActionId) return;
-    const target = sanitizedActions.find(
+    const target = visibleActions.find(
       (a) => (a.actionId || '').toLowerCase() === scopedActionId.toLowerCase()
     );
     if (target) {
       handleOpenStatusModal(target);
       setAutoOpenedActionId(scopedActionId);
     }
-  }, [scopedActionId, autoOpenedActionId, sanitizedActions]);
+  }, [scopedActionId, autoOpenedActionId, visibleActions]);
 
-  // Counts for Sub-Tabs
-  const totalCount = sanitizedActions.length;
-  const openCount = sanitizedActions.filter((a) => a.status === 'Open').length;
-  const inProgressCount = sanitizedActions.filter((a) => a.status === 'In Progress').length;
-  const pendingVerificationCount = sanitizedActions.filter((a) => a.status === 'Pending Verification').length;
-  const closedCount = sanitizedActions.filter((a) => a.status === 'Closed').length;
-  const overdueCount = sanitizedActions.filter((a) => a.status === 'Overdue').length;
+  // Counts for Sub-Tabs (strictly scoped to visibleActions)
+  const totalCount = visibleActions.length;
+  const openCount = visibleActions.filter((a) => a.status === 'Open').length;
+  const inProgressCount = visibleActions.filter((a) => a.status === 'In Progress').length;
+  const pendingVerificationCount = visibleActions.filter((a) => a.status === 'Pending Verification').length;
+  const closedCount = visibleActions.filter((a) => a.status === 'Closed').length;
+  const overdueCount = visibleActions.filter((a) => a.status === 'Overdue').length;
 
   // Pagination Slice
   const totalPages = Math.ceil(filteredActions.length / pageSize) || 1;
@@ -816,9 +784,15 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({
       {/* ── TOP BANNER ────────────────────────────────────────────────────── */}
       <div className="bg-white p-6 rounded-3xl border border-slate-200/90 shadow-xl shadow-slate-300/40 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-extrabold text-slate-900 flex items-center space-x-2">
+          <h2 className="text-xl font-extrabold text-slate-900 flex flex-wrap items-center gap-2">
             <AlertTriangle className="w-5 h-5 text-rose-600" />
             <span>ACTION ITEMS &amp; DEVIATION CLOSURE TRACKER</span>
+            {isDeptScopedEngineering && (
+              <span className="inline-flex items-center space-x-1 px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[11px] font-black">
+                <Lock className="w-3 h-3" />
+                <span>{currentUser?.department || 'Your Department'} Points Only</span>
+              </span>
+            )}
           </h2>
           <p className="text-xs text-slate-500 mt-1 font-semibold">
             Track Deviation Observations, Standard Parameters, Measured Values, Potential Impacts, RCA, and CAPA Resolutions.
@@ -1108,21 +1082,29 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({
         </div>
         <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
-          {/* Department Filter */}
-          <div className="flex items-center space-x-1.5 bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-200">
-            <Building className="w-3.5 h-3.5 text-slate-400" />
-            <span className="text-slate-500 font-bold">Dept:</span>
-            <select
-              value={departmentFilter}
-              onChange={(e) => setDepartmentFilter(e.target.value)}
-              className="bg-transparent text-slate-800 font-bold focus:outline-none cursor-pointer"
-            >
-              <option value="ALL">All Departments</option>
-              {departmentsList.map((d) => (
-                <option key={d} value={d}>{d}</option>
-              ))}
-            </select>
-          </div>
+          {/* Department Filter (Locked for Engineering users to their own department only) */}
+          {isDeptScopedEngineering ? (
+            <div className="flex items-center space-x-1.5 bg-indigo-50 px-3 py-1.5 rounded-xl border border-indigo-200 text-indigo-800">
+              <Lock className="w-3.5 h-3.5 text-indigo-600" />
+              <span className="font-bold">Dept:</span>
+              <span className="font-black">{currentUser?.department || 'Assigned Dept'} Only</span>
+            </div>
+          ) : (
+            <div className="flex items-center space-x-1.5 bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-200">
+              <Building className="w-3.5 h-3.5 text-slate-400" />
+              <span className="text-slate-500 font-bold">Dept:</span>
+              <select
+                value={departmentFilter}
+                onChange={(e) => setDepartmentFilter(e.target.value)}
+                className="bg-transparent text-slate-800 font-bold focus:outline-none cursor-pointer"
+              >
+                <option value="ALL">All Departments</option>
+                {departmentsList.map((d) => (
+                  <option key={d} value={d}>{d}</option>
+                ))}
+              </select>
+            </div>
+          )}
 
           {/* Priority Filter */}
           <div className="flex items-center space-x-1.5 bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-200">

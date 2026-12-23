@@ -48,8 +48,9 @@ import {
 } from 'recharts';
 import { StorageEngine } from '../lib/storageEngine';
 import { SupabaseBackendClient } from '../lib/supabaseBackend';
+import { canUserSeeAction, departmentsMatch, isEngineeringScopedUser } from '../lib/departmentAccess';
 import { generateDashboardExcelReport } from '../lib/excelGenerator';
-import { AuditHeader, AuditResult, ActionItem, AuthUser } from '../lib/types';
+import { AuditHeader, AuditResult, ActionItem, AuthUser, Checkpoint } from '../lib/types';
 
 interface DashboardViewProps {
   onNavigate: (tab: string) => void;
@@ -60,6 +61,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate, curren
   const [audits, setAudits] = useState<AuditHeader[]>([]);
   const [auditResults, setAuditResults] = useState<AuditResult[]>([]);
   const [actions, setActions] = useState<ActionItem[]>([]);
+  const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
   const [sections] = useState(StorageEngine.getSections());
   const [isMounted, setIsMounted] = useState<boolean>(false);
 
@@ -81,17 +83,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate, curren
     setAudits(StorageEngine.getAudits());
     setAuditResults(StorageEngine.getAuditResults());
     setActions(StorageEngine.getActions());
+    setCheckpoints(StorageEngine.getCheckpoints());
 
     if (SupabaseBackendClient.isConfigured()) {
       try {
-        const [cloudAudits, cloudActions, cloudResults] = await Promise.all([
+        const [cloudAudits, cloudActions, cloudResults, cloudCks] = await Promise.all([
           SupabaseBackendClient.fetchAudits(),
           SupabaseBackendClient.fetchActions(),
           SupabaseBackendClient.fetchAuditResults(),
+          SupabaseBackendClient.fetchCheckpoints(),
         ]);
         if (cloudAudits) setAudits(cloudAudits);
         if (cloudActions) setActions(cloudActions);
         if (cloudResults) setAuditResults(cloudResults);
+        if (cloudCks) setCheckpoints(cloudCks);
       } catch (err) {
         console.warn('Dashboard cloud fetch notice:', err);
       }
@@ -171,24 +176,68 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate, curren
     });
   }, [audits, timeHorizon, startDate, endDate, selectedSection, selectedLine, selectedAuditor, selectedStatus, searchQuery]);
 
-  // Filtered Results & Actions
+  const isDeptScopedEngineering = isEngineeringScopedUser(currentUser);
+
+  const isResultForUserDept = useMemo(() => {
+    return (r: AuditResult): boolean => {
+      if (!isDeptScopedEngineering) return true;
+      const userDept = currentUser?.department;
+      if (!userDept) return false;
+
+      // 1. Check matching action item (most accurate for NG findings)
+      const matchedAct = actions.find(
+        (act) =>
+          act.auditId === r.auditId &&
+          (act.checkpointText || '').trim().toLowerCase() === (r.checkpointText || '').trim().toLowerCase() &&
+          (!r.componentName || !act.componentName || act.componentName.trim().toLowerCase() === r.componentName.trim().toLowerCase())
+      );
+      if (matchedAct) {
+        return canUserSeeAction(matchedAct, currentUser);
+      }
+
+      // 2. Check master checkpoint department
+      const matchedCk = checkpoints.find(
+        (ck) =>
+          (r.checkpointId && ck.id === r.checkpointId) ||
+          ((ck.checkpointText || '').trim().toLowerCase() === (r.checkpointText || '').trim().toLowerCase() &&
+            (!r.componentName || !ck.componentName || ck.componentName.trim().toLowerCase() === r.componentName.trim().toLowerCase()))
+      );
+      if (matchedCk?.department) {
+        return departmentsMatch(matchedCk.department, userDept);
+      }
+
+      return false;
+    };
+  }, [isDeptScopedEngineering, currentUser, actions, checkpoints]);
+
+  // Filtered Results & Actions (Engineering users strictly scoped to their department)
   const filteredAuditIds = useMemo(() => new Set(filteredAudits.map((a) => a.auditId)), [filteredAudits]);
 
   const filteredResults = useMemo(() => {
-    return auditResults.filter((r) => filteredAuditIds.has(r.auditId));
-  }, [auditResults, filteredAuditIds]);
+    return auditResults.filter((r) => filteredAuditIds.has(r.auditId) && isResultForUserDept(r));
+  }, [auditResults, filteredAuditIds, isResultForUserDept]);
 
   const filteredActions = useMemo(() => {
-    return actions.filter((act) => filteredAuditIds.has(act.auditId));
-  }, [actions, filteredAuditIds]);
+    return actions.filter((act) => filteredAuditIds.has(act.auditId) && canUserSeeAction(act, currentUser));
+  }, [actions, filteredAuditIds, currentUser]);
 
   // Top-Level KPIs
   const totalAuditsCount = filteredAudits.length;
-  const totalCheckpointsCount = filteredAudits.reduce((acc, a) => acc + (a.totalCheckpoints || 0), 0);
-  const okPoints = filteredAudits.reduce((acc, a) => acc + (a.okCount || 0), 0);
-  const ngPoints = filteredAudits.reduce((acc, a) => acc + (a.ngCount || 0), 0);
-  const obsPoints = filteredAudits.reduce((acc, a) => acc + (a.obsCount || 0), 0);
-  const openActionsCount = filteredActions.filter((a) => a.status === 'Open' || a.status === 'In Progress').length;
+  const totalCheckpointsCount = isDeptScopedEngineering
+    ? filteredResults.length
+    : filteredAudits.reduce((acc, a) => acc + (a.totalCheckpoints || 0), 0);
+  const okPoints = isDeptScopedEngineering
+    ? filteredResults.filter((r) => r.status === 'OK').length
+    : filteredAudits.reduce((acc, a) => acc + (a.okCount || 0), 0);
+  const ngPoints = isDeptScopedEngineering
+    ? filteredActions.length || filteredResults.filter((r) => r.status === 'NG').length
+    : filteredAudits.reduce((acc, a) => acc + (a.ngCount || 0), 0);
+  const obsPoints = isDeptScopedEngineering
+    ? filteredResults.filter((r) => r.status === 'Observation').length
+    : filteredAudits.reduce((acc, a) => acc + (a.obsCount || 0), 0);
+  const openActionsCount = filteredActions.filter(
+    (a) => a.status === 'Open' || a.status === 'In Progress' || a.status === 'Overdue'
+  ).length;
   const criticalCount = filteredActions.filter((a) => a.priority === 'Critical').length +
     filteredResults.filter((r) => r.status === 'NG' && r.isCritical).length;
 
@@ -373,7 +422,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate, curren
         const freshRes = await SupabaseBackendClient.fetchAuditResults();
         if (freshRes && freshRes.length > 0) {
           setAuditResults(freshRes);
-          latestResults = freshRes.filter((r) => filteredAuditIds.has(r.auditId));
+          latestResults = freshRes.filter((r) => filteredAuditIds.has(r.auditId) && isResultForUserDept(r));
         }
       }
 
@@ -420,11 +469,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate, curren
       <div className="bg-white p-6 rounded-3xl border border-slate-200/90 shadow-xl shadow-slate-300/40 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
-            <h2 className="text-xl font-extrabold text-slate-900 flex items-center space-x-2.5">
+            <h2 className="text-xl font-extrabold text-slate-900 flex flex-wrap items-center gap-2.5">
               <div className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
                 <Activity className="w-5 h-5" />
               </div>
               <span>PLANT ENGINEERING EXECUTIVE DASHBOARD</span>
+              {isDeptScopedEngineering && (
+                <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[11px] font-black">
+                  {currentUser?.department || 'Department'} Scope Only
+                </span>
+              )}
             </h2>
           </div>
 

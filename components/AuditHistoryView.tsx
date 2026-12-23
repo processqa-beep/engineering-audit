@@ -15,15 +15,21 @@ import {
 } from 'lucide-react';
 import { StorageEngine } from '../lib/storageEngine';
 import { SupabaseBackendClient } from '../lib/supabaseBackend';
+import { canUserSeeAction, departmentsMatch, isEngineeringScopedUser } from '../lib/departmentAccess';
 import { generateAuditPdfReport } from '../lib/pdfGenerator';
 import { generateAuditExcelReport } from '../lib/excelGenerator';
-import { AuditHeader, AuditResult, ActionItem } from '../lib/types';
+import { AuditHeader, AuditResult, ActionItem, AuthUser, Checkpoint } from '../lib/types';
 import { PhotoModal } from './PhotoModal';
 
-export const AuditHistoryView: React.FC = () => {
+interface AuditHistoryViewProps {
+  currentUser?: AuthUser | null;
+}
+
+export const AuditHistoryView: React.FC<AuditHistoryViewProps> = ({ currentUser }) => {
   const [audits, setAudits] = useState<AuditHeader[]>([]);
   const [auditResults, setAuditResults] = useState<AuditResult[]>([]);
   const [actions, setActions] = useState<ActionItem[]>([]);
+  const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedSectionFilter, setSelectedSectionFilter] = useState<string>('ALL');
 
@@ -37,14 +43,16 @@ export const AuditHistoryView: React.FC = () => {
     setAudits(StorageEngine.getAudits());
     setAuditResults(StorageEngine.getAuditResults());
     setActions(StorageEngine.getActions());
+    setCheckpoints(StorageEngine.getCheckpoints());
 
     if (SupabaseBackendClient.isConfigured()) {
       setSyncingCloud(true);
       try {
-        const [cloudAudits, cloudResults, cloudActions] = await Promise.allSettled([
+        const [cloudAudits, cloudResults, cloudActions, cloudCheckpoints] = await Promise.allSettled([
           SupabaseBackendClient.fetchAudits(),
           SupabaseBackendClient.fetchAuditResults(),
           SupabaseBackendClient.fetchActions(),
+          SupabaseBackendClient.fetchCheckpoints(),
         ]);
         if (cloudAudits.status === 'fulfilled' && cloudAudits.value && cloudAudits.value.length > 0) {
           setAudits(cloudAudits.value);
@@ -54,6 +62,9 @@ export const AuditHistoryView: React.FC = () => {
         }
         if (cloudActions.status === 'fulfilled' && cloudActions.value && cloudActions.value.length > 0) {
           setActions(cloudActions.value);
+        }
+        if (cloudCheckpoints.status === 'fulfilled' && cloudCheckpoints.value && cloudCheckpoints.value.length > 0) {
+          setCheckpoints(cloudCheckpoints.value);
         }
       } catch (err) {
         console.warn('Audit history cloud fetch notice:', err);
@@ -110,8 +121,38 @@ export const AuditHistoryView: React.FC = () => {
     }
   };
 
+  const isDeptScopedEngineering = isEngineeringScopedUser(currentUser);
+
+  const isResultForUserDept = (r: AuditResult): boolean => {
+    if (!isDeptScopedEngineering) return true;
+    const userDept = currentUser?.department;
+    if (!userDept) return false;
+
+    const matchedAct = actions.find(
+      (act) =>
+        act.auditId === r.auditId &&
+        (act.checkpointText || '').trim().toLowerCase() === (r.checkpointText || '').trim().toLowerCase() &&
+        (!r.componentName || !act.componentName || act.componentName.trim().toLowerCase() === r.componentName.trim().toLowerCase())
+    );
+    if (matchedAct) {
+      return canUserSeeAction(matchedAct, currentUser);
+    }
+
+    const matchedCk = checkpoints.find(
+      (ck) =>
+        (r.checkpointId && ck.id === r.checkpointId) ||
+        ((ck.checkpointText || '').trim().toLowerCase() === (r.checkpointText || '').trim().toLowerCase() &&
+          (!r.componentName || !ck.componentName || ck.componentName.trim().toLowerCase() === r.componentName.trim().toLowerCase()))
+    );
+    if (matchedCk?.department) {
+      return departmentsMatch(matchedCk.department, userDept);
+    }
+
+    return false;
+  };
+
   const selectedAuditResults = selectedAuditHeader
-    ? auditResults.filter((r) => r.auditId === selectedAuditHeader.auditId)
+    ? auditResults.filter((r) => r.auditId === selectedAuditHeader.auditId && isResultForUserDept(r))
     : [];
 
   return (
@@ -242,8 +283,8 @@ export const AuditHistoryView: React.FC = () => {
                         </button>
                         <button
                           onClick={async () => {
-                            const res = await getResultsForAudit(a.auditId);
-                            const acts = actions.filter((act) => act.auditId === a.auditId);
+                            const res = (await getResultsForAudit(a.auditId)).filter(isResultForUserDept);
+                            const acts = actions.filter((act) => act.auditId === a.auditId && canUserSeeAction(act, currentUser));
                             generateAuditPdfReport(a, res, acts);
                           }}
                           disabled={loadingReportId === a.auditId}
@@ -254,8 +295,8 @@ export const AuditHistoryView: React.FC = () => {
                         </button>
                         <button
                           onClick={async () => {
-                            const res = await getResultsForAudit(a.auditId);
-                            const acts = actions.filter((act) => act.auditId === a.auditId);
+                            const res = (await getResultsForAudit(a.auditId)).filter(isResultForUserDept);
+                            const acts = actions.filter((act) => act.auditId === a.auditId && canUserSeeAction(act, currentUser));
                             generateAuditExcelReport(a, res, acts);
                           }}
                           disabled={loadingReportId === a.auditId}
@@ -280,8 +321,13 @@ export const AuditHistoryView: React.FC = () => {
           <div className="bg-white rounded-3xl max-w-4xl w-full p-6 space-y-4 shadow-2xl animate-fade-in border border-slate-200 max-h-[85vh] flex flex-col">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3 shrink-0">
               <div>
-                <h3 className="text-base font-extrabold text-slate-900">
-                  Audit Snapshot: <span className="font-mono text-indigo-700">{selectedAuditHeader.auditId}</span>
+                <h3 className="text-base font-extrabold text-slate-900 flex flex-wrap items-center gap-2">
+                  <span>Audit Snapshot: <span className="font-mono text-indigo-700">{selectedAuditHeader.auditId}</span></span>
+                  {isDeptScopedEngineering && (
+                    <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-black">
+                      {currentUser?.department || 'Department'} Points Only
+                    </span>
+                  )}
                 </h3>
                 <p className="text-xs text-slate-500 font-semibold mt-0.5">
                   Auditor: {selectedAuditHeader.auditorName} | Date: {selectedAuditHeader.date} | Section: {selectedAuditHeader.sectionName} ({selectedAuditHeader.subSectionName})

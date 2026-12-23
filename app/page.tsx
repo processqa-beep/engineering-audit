@@ -15,6 +15,7 @@ import { PlantStructurePanel } from '../components/PlantStructurePanel';
 import { LoginPage } from '../components/LoginPage';
 import { StorageEngine } from '../lib/storageEngine';
 import { SupabaseBackendClient } from '../lib/supabaseBackend';
+import { canUserSeeAction } from '../lib/departmentAccess';
 import { AuthUser } from '../lib/types';
 import {
   LayoutDashboard,
@@ -39,6 +40,15 @@ export default function Home() {
   const [urlActionId, setUrlActionId] = useState<string | undefined>(undefined);
   const [deepLinkTab, setDeepLinkTab] = useState<string | null>(null);
 
+  const computeOpenCount = (user: AuthUser | null) => {
+    const allActions = StorageEngine.getActions();
+    return allActions.filter(
+      (a) =>
+        (a.status === 'Open' || a.status === 'In Progress' || a.status === 'Pending Verification') &&
+        canUserSeeAction(a, user)
+    ).length;
+  };
+
   useEffect(() => {
     StorageEngine.initializeDemoData();
     const storedUser = StorageEngine.getCurrentUser();
@@ -48,14 +58,11 @@ export default function Home() {
 
     // Initial background sync from Supabase so incognito & new devices load full data
     SupabaseBackendClient.syncAllFromCloud().then(() => {
-      const actions = StorageEngine.getActions();
-      const openCount = actions.filter((a) => a.status === 'Open' || a.status === 'In Progress' || a.status === 'Pending Verification').length;
-      setOpenActionCount(openCount);
+      const latestUser = StorageEngine.getCurrentUser();
+      setOpenActionCount(computeOpenCount(latestUser || null));
     }).catch(() => {});
 
-    const actions = StorageEngine.getActions();
-    const openCount = actions.filter((a) => a.status === 'Open' || a.status === 'In Progress' || a.status === 'Pending Verification').length;
-    setOpenActionCount(openCount);
+    setOpenActionCount(computeOpenCount(storedUser || null));
 
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
@@ -80,10 +87,8 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    const actions = StorageEngine.getActions();
-    const openCount = actions.filter((a) => a.status === 'Open' || a.status === 'In Progress' || a.status === 'Pending Verification').length;
-    setOpenActionCount(openCount);
-  }, [activeTab]);
+    setOpenActionCount(computeOpenCount(currentUser));
+  }, [activeTab, currentUser]);
 
   const handleLogout = () => {
     StorageEngine.logout();
@@ -175,7 +180,7 @@ export default function Home() {
               }}
             />
           )}
-          {activeTab === 'audits' && <AuditHistoryView />}
+          {activeTab === 'audits' && <AuditHistoryView currentUser={currentUser} />}
           {activeTab === 'audit-point-setup' && (
             currentUser.role === 'Admin' ? <AuditPointSetupView isAdmin={true} /> : <DashboardView onNavigate={setActiveTab} currentUser={currentUser} />
           )}
