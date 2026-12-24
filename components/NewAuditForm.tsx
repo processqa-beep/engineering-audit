@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { StorageEngine } from '../lib/storageEngine';
+import { departmentsMatch } from '../lib/departmentAccess';
 import { SupabaseBackendClient } from '../lib/supabaseBackend';
 import { generateAuditPdfReport } from '../lib/pdfGenerator';
 import { generateAuditExcelReport } from '../lib/excelGenerator';
@@ -522,18 +523,17 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
     }
 
     const states: CheckpointState[] = matched.map((ck) => {
-      // Check in evaluatedMapRef / evaluatedMap first (tracks all user edits in session across sub-sections), fallback to initialDraft
-      const compKey = `${ck.checkpointText || ''}:::${ck.componentName || ''}`;
+      // Check in evaluatedMapRef / evaluatedMap strictly by checkpoint ID (prevents duplicate checkpoint text across M1/M1A from cross-overwriting), fallback to initialDraft
       const savedItem =
         evaluatedMapRef.current.get(ck.id) ||
-        evaluatedMapRef.current.get(compKey) ||
         evaluatedMap.get(ck.id) ||
-        evaluatedMap.get(compKey) ||
         initialDraft?.states?.find(
           (s: any) =>
             s.checkpoint?.id === ck.id ||
             s.checkpointId === ck.id ||
-            ((s.checkpoint?.checkpointText || s.checkpointText) === ck.checkpointText &&
+            (!s.checkpoint?.id &&
+              !s.checkpointId &&
+              (s.checkpoint?.checkpointText || s.checkpointText) === ck.checkpointText &&
               (s.component?.name || s.componentName || '') === (ck.componentName || ''))
         );
 
@@ -544,23 +544,10 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
           ? savedItem.assignedDept
           : sheetDept;
 
-      let defaultPerson =
-        savedItem?.assignedTo !== undefined && savedItem.assignedTo !== ''
-          ? savedItem.assignedTo
-          : '';
-
-      if (!defaultPerson && defaultDept) {
-        const fprSource = allFprMatrix.length > 0 ? allFprMatrix : StorageEngine.getFprMatrix();
-        const empSource = allEmployees.length > 0 ? allEmployees : StorageEngine.getEmployees();
-        const fprMatch = StorageEngine.lookupFpr(defaultDept, sectionId, lineId, fprSource);
-        const deptEmp = empSource.find(
-          (e) =>
-            (e.department || '').toLowerCase().trim() === defaultDept.toLowerCase().trim() &&
-            e.status === 'Approved' &&
-            e.active
-        );
-        defaultPerson = fprMatch?.fprName || deptEmp?.name || '';
-      }
+      // Strictly resolve FPR Lead from FPR Responsibility Matrix (never fall back to individual employees)
+      const fprSource = allFprMatrix.length > 0 ? allFprMatrix : StorageEngine.getFprMatrix();
+      const fprMatch = defaultDept ? StorageEngine.lookupFpr(defaultDept, sectionId, lineId, fprSource) : null;
+      const defaultPerson = fprMatch?.fprName || '';
 
       return {
         checkpoint: ck,
@@ -616,20 +603,17 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
       const nextList = [...prev];
       nextList[index] = updatedItem;
 
-      // Persist immediately in synchronous ref
+      // Persist immediately in synchronous ref strictly keyed by checkpoint ID
       if (updatedItem.checkpoint?.id) {
         evaluatedMapRef.current.set(updatedItem.checkpoint.id, updatedItem);
       }
-      const compKey = `${updatedItem.checkpoint?.checkpointText || ''}:::${updatedItem.component?.name || ''}`;
-      evaluatedMapRef.current.set(compKey, updatedItem);
 
-      // Persist in session evaluatedMap state
+      // Persist in session evaluatedMap state strictly keyed by checkpoint ID
       setEvaluatedMap((prevMap) => {
         const nextMap = new Map(prevMap);
         if (updatedItem.checkpoint?.id) {
           nextMap.set(updatedItem.checkpoint.id, updatedItem);
         }
-        nextMap.set(compKey, updatedItem);
         return nextMap;
       });
 
@@ -672,12 +656,8 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
     let defaultPerson = '';
     if (dept) {
       const fprSource = allFprMatrix.length > 0 ? allFprMatrix : StorageEngine.getFprMatrix();
-      const empSource = allEmployees.length > 0 ? allEmployees : StorageEngine.getEmployees();
       const fprMatch = StorageEngine.lookupFpr(dept, sectionId, lineId, fprSource);
-      const deptEmp = empSource.find(
-        (e) => (e.department || '').toLowerCase().trim() === dept.toLowerCase().trim() && e.status === 'Approved' && e.active
-      );
-      defaultPerson = fprMatch?.fprName || deptEmp?.name || '';
+      defaultPerson = fprMatch?.fprName || '';
     }
 
     updateCheckpointState(index, (item) => ({
@@ -1080,42 +1060,22 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
         const targetDept = cs.assignedDept?.trim() || '';
         const fprEntry = targetDept ? StorageEngine.lookupFpr(targetDept, sectionId, lineId, allFprList) : null;
 
-        const fprByName = allFprList.find(
-          (f) => f.active && f.fprName.toLowerCase().trim() === (cs.assignedTo || '').toLowerCase().trim()
-        );
-
-        const assignedEmployee = allEmployeesList.find(
-          (e) => e.name.toLowerCase().trim() === (cs.assignedTo || '').toLowerCase().trim() && e.active && e.status === 'Approved'
-        );
-
-        const responsiblePerson =
-          cs.assignedTo ||
-          fprEntry?.fprName ||
-          fprByName?.fprName ||
-          assignedEmployee?.name ||
-          (targetDept ? `${targetDept} Team` : 'Action Owner');
+        // Strictly assign to Department FPR Matrix Lead (never fall back or route to individual employees)
+        const responsiblePerson = fprEntry?.fprName || (targetDept ? `${targetDept} FPR` : 'Department FPR');
 
         const emailParts = Array.from(
           new Set(
-            [fprEntry?.fprEmail, fprByName?.fprEmail, assignedEmployee?.email]
+            [fprEntry?.fprEmail]
               .filter(Boolean)
               .flatMap((s) => (s || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean))
           )
         );
         const assignedEmail = emailParts.join(', ');
 
-        const deptHOD = allEmployeesList.find(
-          (e) =>
-            ((targetDept && (e.department || '').toLowerCase().trim() === targetDept.toLowerCase().trim()) ||
-              e.role === 'Admin') &&
-            e.active &&
-            e.status === 'Approved'
-        );
-
-        const ccPerson = fprEntry?.hodName || fprByName?.hodName || deptHOD?.name || 'Process QA Admin';
+        const ccPerson = fprEntry?.hodName || 'Process QA Admin';
         const ccParts = Array.from(
           new Set(
-            [fprEntry?.hodEmail, fprByName?.hodEmail, deptHOD?.email]
+            [fprEntry?.hodEmail]
               .filter(Boolean)
               .flatMap((s) => (s || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean))
           )
@@ -1237,66 +1197,88 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
             deptActionMap.get(dept)!.push(act);
           });
 
-          // Send ONE consolidated department-wise email to Admin, Auditor & all Department FPR/HOD representatives
-          const allToSet = new Set<string>();
-          const allCcSet = new Set<string>();
-          const deptLabels: string[] = [];
+          // Send SEPARATE per-department emails strictly to each department's FPR Lead(s) & HOD CC (zero cross-dept mismatch)
+          const sentDeptLabels: string[] = [];
+          const mailErrors: string[] = [];
 
-          if (auditorEmail) allCcSet.add(auditorEmail.trim().toLowerCase());
+          for (const [dept, deptActions] of Array.from(deptActionMap.entries())) {
+            const deptToSet = new Set<string>();
+            const deptCcSet = new Set<string>();
 
-          deptActionMap.forEach((deptActions, dept) => {
-            deptActions.forEach((a) => {
-              if (a.assignedEmail) {
-                a.assignedEmail.split(',').forEach((em) => {
-                  const cleaned = em.trim().toLowerCase();
-                  if (cleaned) allToSet.add(cleaned);
-                });
-              }
-              if (a.ccEmail) {
-                a.ccEmail.split(',').forEach((em) => {
-                  const cleaned = em.trim().toLowerCase();
-                  if (cleaned) allCcSet.add(cleaned);
-                });
-              }
-            });
+            if (auditorEmail) deptCcSet.add(auditorEmail.trim().toLowerCase());
 
-            if (dept && dept !== 'General' && dept !== 'General Engineering') {
-              const fallbackFpr = StorageEngine.lookupFpr(dept, sectionId, lineId, latestFprs);
-              if (fallbackFpr?.fprEmail) {
-                fallbackFpr.fprEmail.split(',').forEach((em) => {
-                  const cleaned = em.trim().toLowerCase();
-                  if (cleaned) allToSet.add(cleaned);
-                });
-              }
-              if (fallbackFpr?.hodEmail) {
-                fallbackFpr.hodEmail.split(',').forEach((em) => {
-                  const cleaned = em.trim().toLowerCase();
-                  if (cleaned) allCcSet.add(cleaned);
-                });
-              }
+            const strictFpr =
+              dept && dept !== 'General' && dept !== 'General Engineering'
+                ? StorageEngine.lookupFpr(dept, sectionId, lineId, latestFprs)
+                : null;
+
+            if (strictFpr?.fprEmail) {
+              strictFpr.fprEmail.split(',').forEach((em) => {
+                const cleaned = em.trim().toLowerCase();
+                if (cleaned) deptToSet.add(cleaned);
+              });
+            } else {
+              deptActions.forEach((a) => {
+                if (a.assignedEmail) {
+                  a.assignedEmail.split(',').forEach((em) => {
+                    const cleaned = em.trim().toLowerCase();
+                    if (cleaned) deptToSet.add(cleaned);
+                  });
+                }
+              });
             }
 
-            deptLabels.push(`${dept} (${deptActions.length})`);
-          });
+            if (strictFpr?.hodEmail) {
+              strictFpr.hodEmail.split(',').forEach((em) => {
+                const cleaned = em.trim().toLowerCase();
+                if (cleaned) deptCcSet.add(cleaned);
+              });
+            } else {
+              deptActions.forEach((a) => {
+                if (a.ccEmail) {
+                  a.ccEmail.split(',').forEach((em) => {
+                    const cleaned = em.trim().toLowerCase();
+                    if (cleaned) deptCcSet.add(cleaned);
+                  });
+                }
+              });
+            }
 
-          const consolidatedToList = Array.from(allToSet);
-          const consolidatedCcList = Array.from(allCcSet).filter((e) => !allToSet.has(e));
+            const deptToList = Array.from(deptToSet);
+            const deptCcList = Array.from(deptCcSet).filter((e) => !deptToSet.has(e));
 
-          const mailRes = await fetch('/api/send-email', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              to: consolidatedToList.length > 0 ? consolidatedToList : ['mehul.chikhaliya@borosil.com'],
-              cc: consolidatedCcList,
-              auditorEmail: auditorEmail || undefined,
-              header,
-              results: emailResults,
-              actions: emailActions,
-            }),
-          });
-          const mailJson = await mailRes.json().catch(() => ({}));
-          if (!mailRes.ok || mailJson.status === 'ERROR') {
-            throw new Error(mailJson.message || mailRes.statusText);
+            const deptResults = emailResults.filter((r) =>
+              deptActions.some(
+                (a) =>
+                  a.checkpointText === r.checkpointText &&
+                  (a.componentName || '') === (r.componentName || '') &&
+                  (!a.subSectionName || !r.subSectionName || a.subSectionName === r.subSectionName)
+              )
+            );
+
+            const mailRes = await fetch('/api/send-email', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                to: deptToList.length > 0 ? deptToList : ['mehul.chikhaliya@borosil.com'],
+                cc: deptCcList,
+                auditorEmail: auditorEmail || undefined,
+                department: dept,
+                header,
+                results: deptResults,
+                actions: deptActions,
+              }),
+            });
+            const mailJson = await mailRes.json().catch(() => ({}));
+            if (!mailRes.ok || mailJson.status === 'ERROR') {
+              mailErrors.push(`${dept}: ${mailJson.message || mailRes.statusText}`);
+            } else {
+              sentDeptLabels.push(`${dept} (${deptActions.length})`);
+            }
+          }
+
+          if (mailErrors.length > 0) {
+            throw new Error(mailErrors.join('; '));
           }
 
           setLastSubmittedAudit((prev) =>
@@ -1305,7 +1287,7 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
                   ...prev,
                   emailStatus: {
                     status: 'SENT',
-                    message: `Single Consolidated Dept-Wise Email Sent ✓ (${deptLabels.join(' • ')})`,
+                    message: `Strict FPR Dept-Wise Emails Sent ✓ (${sentDeptLabels.join(' • ')})`,
                   },
                 }
               : prev
@@ -2015,9 +1997,9 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
                           // Lookup exact/best FPR match for this checkpoint's department, section, and line
                           const fprMatch = StorageEngine.lookupFpr(state.assignedDept, sectionId, lineId, allFprMatrix);
 
-                          // Collect candidate persons for this department from FPR Matrix AND Employees
+                          // Collect candidate FPRs strictly from FPR Matrix for this department (including aliases e.g. Mechanical <-> Maintenance)
                           const fprCandidates = activeFprs
-                            .filter((f) => f.department === state.assignedDept)
+                            .filter((f) => departmentsMatch(f.department, state.assignedDept))
                             .map((f) => ({
                               name: f.fprName,
                               email: f.fprEmail,
@@ -2025,26 +2007,10 @@ export const NewAuditForm: React.FC<NewAuditFormProps> = ({ onSuccess, onCancel,
                               isFpr: true,
                             }));
 
-                          const empCandidates = activeEmps
-                            .filter(
-                              (e) =>
-                                e.department === state.assignedDept &&
-                                !fprCandidates.some((f) => f.name.toLowerCase().trim() === e.name.toLowerCase().trim())
-                            )
-                            .map((e) => ({
-                              name: e.name,
-                              email: e.email,
-                              label: `${e.name} (${e.role || 'Member'})`,
-                              isFpr: false,
-                            }));
+                          const availablePersons = fprCandidates;
 
-                          const availablePersons = [...fprCandidates, ...empCandidates];
-
-                          const hodCC = activeEmps.find(
-                            (e) => (e.role === 'QA' || e.role === 'Engineering' || e.role === 'Admin') && e.active
-                          );
-                          const ccDisplayText = fprMatch?.hodName || fprMatch?.hodEmail || hodCC?.name;
-                          const ccTooltip = fprMatch?.hodEmail || hodCC?.email || '';
+                          const ccDisplayText = fprMatch?.hodName || fprMatch?.hodEmail || 'Dept HOD (FPR Matrix)';
+                          const ccTooltip = fprMatch?.hodEmail || '';
 
                           return (
                             <tr

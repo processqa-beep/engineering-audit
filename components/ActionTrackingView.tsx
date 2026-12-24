@@ -357,6 +357,8 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({
 
   const isAdmin = currentUser?.role === 'Admin' || currentUser?.role === 'QA';
   const isStrictAdmin = currentUser?.role === 'Admin';
+  const canChangeDepartment =
+    currentUser?.role === 'Admin' || currentUser?.role === 'Engineering';
   const canVerifyAndClose =
     currentUser?.role === 'Admin' ||
     currentUser?.role === 'Auditor' ||
@@ -500,29 +502,19 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({
     setNewDepartment(dept);
     if (!editingAction || !dept) return;
 
+    const fprSource = fprMatrix.length > 0 ? fprMatrix : StorageEngine.getFprMatrix();
     const fprMatch = StorageEngine.lookupFpr(
       dept,
       editingAction.sectionId || editingAction.sectionName || '',
       editingAction.lineId || editingAction.lineName || '',
-      fprMatrix
-    );
-    const deptEmp = employees.find(
-      (e) =>
-        (e.department || '').toLowerCase().trim() === dept.toLowerCase().trim() &&
-        e.active !== false &&
-        e.status === 'Approved'
-    );
-    const deptHod = employees.find(
-      (e) =>
-        ((e.department || '').toLowerCase().trim() === dept.toLowerCase().trim() || e.role === 'Admin') &&
-        e.active !== false &&
-        e.status === 'Approved'
+      fprSource
     );
 
-    const nextPerson = fprMatch?.fprName || deptEmp?.name || `${dept} Team`;
-    const nextEmail = fprMatch?.fprEmail || deptEmp?.email || '';
-    const nextCcPerson = fprMatch?.hodName || deptHod?.name || editingAction.ccPerson || 'Process QA Admin';
-    const nextCcEmail = fprMatch?.hodEmail || deptHod?.email || editingAction.ccEmail || 'mehul.chikhaliya@borosil.com';
+    // Strictly resolve FPR & HOD from FPR Responsibility Matrix (no individual employee fallback or stale old-dept CC)
+    const nextPerson = fprMatch?.fprName || `${dept} FPR`;
+    const nextEmail = fprMatch?.fprEmail || '';
+    const nextCcPerson = fprMatch?.hodName || 'Process QA Admin';
+    const nextCcEmail = fprMatch?.hodEmail || 'mehul.chikhaliya@borosil.com';
 
     setNewResponsiblePerson(nextPerson);
     setNewAssignedEmail(nextEmail);
@@ -612,7 +604,12 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({
       closurePhotoUrl: newClosurePhoto,
     };
 
-    if (isStrictAdmin && newDepartment.trim()) {
+    const deptChanged =
+      canChangeDepartment &&
+      newDepartment.trim() !== '' &&
+      newDepartment.trim().toLowerCase() !== (editingAction.responsibleDepartment || '').trim().toLowerCase();
+
+    if (canChangeDepartment && newDepartment.trim()) {
       updates.responsibleDepartment = newDepartment.trim();
       updates.responsiblePerson = newResponsiblePerson || editingAction.responsiblePerson;
       updates.assignedEmail = newAssignedEmail !== undefined ? newAssignedEmail : editingAction.assignedEmail;
@@ -720,13 +717,17 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({
     // 2. Save immediately to local storage engine
     StorageEngine.updateActionDetailed(editingAction.actionId, updates);
 
+    const rawToEmails = (updates.assignedEmail !== undefined ? updates.assignedEmail : editingAction.assignedEmail) || '';
     const toList = Array.from(
       new Set(
-        [updates.assignedEmail || editingAction.assignedEmail, 'mehul.chikhaliya@borosil.com']
+        [rawToEmails]
           .filter(Boolean)
           .flatMap((c) => (c || '').split(',').map((x: string) => x.trim().toLowerCase()).filter(Boolean))
       )
     );
+    if (toList.length === 0) {
+      toList.push('mehul.chikhaliya@borosil.com');
+    }
     const ccList = Array.from(
       new Set(
         [
@@ -739,7 +740,7 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({
       )
     );
 
-    // 3. Dispatch email notifications (include auditorEmail explicitly on BOTH Verification & Closure mails)
+    // 3. Dispatch email notifications (include auditorEmail explicitly on BOTH Verification & Closure mails, and notify new FPR when reassigned)
     if (newStatus === 'Pending Verification') {
       fetch('/api/send-email', {
         method: 'POST',
@@ -766,6 +767,30 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({
           subject: `[ACTION CLOSED & VERIFIED] ${editingAction.componentName} - ${editingAction.lineName || editingAction.sectionName} (Audit #${editingAction.auditId})`,
         }),
       }).catch((mailErr) => console.warn('[Closure email dispatch notice]:', mailErr));
+    } else if (deptChanged && updates.responsibleDepartment) {
+      fetch('/api/send-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          to: toList,
+          cc: ccList,
+          auditorEmail: resolvedAuditorEmail || undefined,
+          department: updates.responsibleDepartment,
+          header: {
+            auditId: editingAction.auditId,
+            auditDate: (editingAction.createdAt || new Date().toISOString()).slice(0, 10),
+            sectionId: editingAction.sectionId || '',
+            sectionName: editingAction.sectionName || editingAction.sectionId || '',
+            lineId: editingAction.lineId || '',
+            lineName: editingAction.lineName || editingAction.lineId || '',
+            equipmentName: editingAction.equipmentName || '',
+            auditorName: auditAuditorName || currentUser?.name || 'Engineering Team',
+          },
+          results: [],
+          actions: [emailPayloadAction],
+          subject: `[DEPT REASSIGNED: ${updates.responsibleDepartment}] ${editingAction.componentName} - ${editingAction.lineName || editingAction.sectionName} (${editingAction.actionId})`,
+        }),
+      }).catch((mailErr) => console.warn('[Department reassignment email dispatch notice]:', mailErr));
     }
 
     try {
@@ -1218,16 +1243,16 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({
                       {act.priority} Priority
                     </span>
 
-                    {(act.responsibleDepartment || isStrictAdmin) && (
+                    {(act.responsibleDepartment || canChangeDepartment) && (
                       <span className="bg-slate-100 text-slate-700 border border-slate-200 text-[10px] font-bold px-2.5 py-0.5 rounded-lg inline-flex items-center space-x-1.5">
                         <Building className="w-3 h-3 text-slate-400" />
                         <span>{act.responsibleDepartment || 'Unassigned'}</span>
-                        {isStrictAdmin && (
+                        {canChangeDepartment && canUserManageAction(act, currentUser) && (
                           <button
                             type="button"
                             onClick={() => handleOpenStatusModal(act)}
                             className="text-indigo-600 hover:text-indigo-800 underline font-extrabold ml-1 cursor-pointer"
-                            title="Admin: Modify assigned department"
+                            title="Modify assigned department"
                           >
                             Edit Dept
                           </button>
@@ -1768,16 +1793,16 @@ export const ActionTrackingView: React.FC<ActionTrackingViewProps> = ({
                 )}
               </div>
 
-              {/* Admin Only: Modify Responsible Department & Auto-Resolve FPR */}
-              {isStrictAdmin && (
+              {/* Admin & Engineering: Modify Responsible Department & Auto-Resolve FPR */}
+              {canChangeDepartment && (
                 <div className="bg-indigo-50/70 p-3.5 rounded-2xl border border-indigo-200 space-y-2">
                   <div className="flex items-center justify-between">
                     <label className="text-indigo-950 font-extrabold flex items-center space-x-1.5">
                       <Building className="w-3.5 h-3.5 text-indigo-600" />
-                      <span>Responsible Department (Admin Modify)</span>
+                      <span>Responsible Department (Change / Reassign)</span>
                     </label>
                     <span className="text-[10px] font-bold text-indigo-700 bg-white px-2 py-0.5 rounded-md border border-indigo-100">
-                      Admin Control
+                      {isStrictAdmin ? 'Admin Control' : 'Engineering Control'}
                     </span>
                   </div>
                   <select
